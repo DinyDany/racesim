@@ -1,0 +1,16 @@
+export const FAMILY_COLORS = {
+  player: '#facc15',
+  playerCrashed: '#e75a4f',
+  qLearning: '#38bdf8',
+  qLearningBest: '#e0f2fe',
+  neural: '#c084fc',
+  neuralBest: '#f5d0fe',
+  dqn: '#fb7185',
+  dqnBest: '#ffe4e6',
+  decisionTree: '#34d399',
+  decisionTreeBest: '#d1fae5',
+  genetic: '#f97316',
+  geneticBest: '#ffedd5',
+  neat: '#a3e635',
+  neatBest: '#ecfccb',
+} as const;
