@@ -1,4 +1,5 @@
 import type { AIRewardConfig } from '../common/AIReward';
+import type { AgentEliminationConfig } from '../common/AgentElimination';
 
 export type NEATNodeType = 'input' | 'hidden' | 'output' | 'bias';
 export type NEATActivation = 'linear' | 'tanh' | 'sigmoid' | 'relu';
@@ -7,11 +8,11 @@ export type NodeGene = { id:number; type:NEATNodeType; activation:NEATActivation
 export type ConnectionGene = { fromNodeId:number; toNodeId:number; weight:number; enabled:boolean; innovation:number };
 export type SerializedNEATGenome = { nodes:NodeGene[]; connections:ConnectionGene[] };
 
-export type NEATAgentDoneReason = 'none' | 'offTrack' | 'stuck' | 'maxAgentSteps' | 'lapComplete'
-  | 'familyTimeout' | 'manualNextGeneration' | 'invalidOutput' | 'invalidState';
+export type NEATAgentDoneReason = 'none'|'offTrack'|'stuck'|'tooSlow'|'maxAgentSteps'|'lapComplete'
+  |'familyTimeout'|'manualNextGeneration'|'invalidOutput'|'invalidState';
 export type NEATGenerationEndReason = 'none' | 'allAgentsDone' | 'familyTimeout' | 'manualNextGeneration';
 export type NEATDoneReasonStats = {
-  offTrack:number;stuck:number;maxAgentSteps:number;lapComplete:number;familyTimeout:number;
+  offTrack:number;stuck:number;tooSlow:number;maxAgentSteps:number;lapComplete:number;familyTimeout:number;
   manualNextGeneration:number;invalidOutput:number;invalidState:number;
 };
 
@@ -24,6 +25,7 @@ export type NEATConfig = {
   maxStepsPerGeneration:number;maxStepsPerAgent:number;stuckStepLimit:number;decisionInterval:number;
   minProgressImprovement:number;minMovementDistance:number;lowSpeedThreshold:number;trackLengthStepMultiplier:number;
   debugGenerationEndLog:boolean;
+  elimination:AgentEliminationConfig;
   throttleThreshold:number;brakeThreshold:number;steeringThreshold:number;reward:AIRewardConfig;
 };
 

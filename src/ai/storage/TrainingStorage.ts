@@ -24,6 +24,8 @@ export type TrainingStorageStatus = {
   lastSavedAt: string | null;
   message: string;
   isError: boolean;
+  containsQLearning: boolean;
+  containsNeuralNetwork: boolean;
   containsDQN: boolean;
   containsDecisionTree: boolean;
   containsGenetic: boolean;
@@ -43,6 +45,8 @@ export class TrainingStorage {
         lastSavedAt: data.savedAt,
         message: 'Saved training available',
         isError: false,
+        containsQLearning: Boolean(data.qLearning),
+        containsNeuralNetwork: Boolean(data.neuralNetwork),
         containsDQN: Boolean(data.dqn),
         containsDecisionTree: Boolean(data.decisionTree),
         containsGenetic: Boolean(data.genetic),
@@ -54,6 +58,8 @@ export class TrainingStorage {
         lastSavedAt: null,
         message: 'The local save is corrupted',
         isError: true,
+        containsQLearning: false,
+        containsNeuralNetwork: false,
         containsDQN: false,
         containsDecisionTree: false,
         containsGenetic: false,
@@ -70,6 +76,8 @@ export class TrainingStorage {
       lastSavedAt: data.savedAt,
       message: 'Training saved',
       isError: false,
+      containsQLearning: Boolean(data.qLearning),
+      containsNeuralNetwork: Boolean(data.neuralNetwork),
       containsDQN: Boolean(data.dqn),
       containsDecisionTree: Boolean(data.decisionTree),
       containsGenetic: Boolean(data.genetic),
@@ -123,7 +131,27 @@ export class TrainingStorage {
     ) {
       throw new Error('Unsupported or corrupted RaceLab save file.');
     }
+    validateFamily(data, 'qLearning', 'q-learning-family', 'qTable');
+    validateFamily(data, 'neuralNetwork', 'neural-network-family', 'brains');
+    validateFamily(data, 'dqn', 'dqn-family', 'onlineBrain');
+    validateFamily(data, 'decisionTree', 'decision-tree-family', 'trees');
+    validateFamily(data, 'genetic', 'genetic-family', 'genomes');
     if ('neat' in data && data.neat !== undefined) validateNEAT(data.neat);
+  }
+}
+
+function validateFamily(
+  data: object,
+  key: keyof SavedTrainingData,
+  expectedType: string,
+  requiredField: string,
+): void {
+  if (!(key in data) || (data as Record<string, unknown>)[key] === undefined) return;
+  const value = (data as Record<string, unknown>)[key];
+  if (!value || typeof value !== 'object') throw new Error(`The ${key} save data is corrupted.`);
+  const family = value as Record<string, unknown>;
+  if (family.type !== expectedType || family.version !== 1 || !(requiredField in family)) {
+    throw new Error(`Unsupported or corrupted ${key} save data.`);
   }
 }
 
@@ -187,6 +215,8 @@ function emptyStatus(message: string): TrainingStorageStatus {
     lastSavedAt: null,
     message,
     isError: false,
+    containsQLearning: false,
+    containsNeuralNetwork: false,
     containsDQN: false,
     containsDecisionTree: false,
     containsGenetic: false,

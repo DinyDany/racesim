@@ -9,7 +9,7 @@ import type { NEATStats } from '../ai/neat/NEATTypes';
 import type { CameraFollowMode, CameraState } from '../game/Camera';
 import { HudLayoutStorage, type HudPanelVisibility } from './HudLayoutStorage';
 import { HudPanel } from './HudPanel';
-import { createFamilySummaries, type AIFamilyAction, type AIFamilyKind, type AIFamilyPanelActionId, type AIFamilySummary } from './AIFamilyUI';
+import { applyScopedStatistics, createFamilySummaries, type AIFamilyAction, type AIFamilyKind, type AIFamilyPanelActionId, type AIFamilySummary } from './AIFamilyUI';
 import { DEFAULT_AI_VISUALIZATION_MODE, type AIVisualizationMode } from './AIVisualizationSettings';
 import type { StatsViewData } from '../stats/StatsTypes';
 import { StatisticsPanel } from './statistics/StatisticsPanel';
@@ -52,7 +52,7 @@ type HudActions = {
   onClearCrashPoints: () => void;
   initialCrashPointVisibility: boolean;
   onCrashPointVisibility: (visible:boolean) => void;
-  onCrashPointFamiliesChange: (families:ReadonlySet<AIFamilyKind>) => void;
+  onDisplayedFamiliesChange: (families:ReadonlySet<AIFamilyKind>) => void;
 };
 
 export class Hud {
@@ -65,6 +65,8 @@ export class Hud {
   private readonly storageTime: HTMLElement;
   private readonly storageMessage: HTMLElement;
   private readonly storageDQN: HTMLElement;
+  private readonly storageQLearning: HTMLElement;
+  private readonly storageNeuralNetwork: HTMLElement;
   private readonly cameraZoom: HTMLElement;
   private readonly cameraMode: HTMLElement;
   private readonly cameraTarget: HTMLElement;
@@ -193,6 +195,8 @@ export class Hud {
         </div>
         <span class="storage-time" data-storage-time>—</span>
         <span class="storage-message" data-storage-message>No saved training</span>
+        <span class="storage-q-learning" data-storage-q-learning>Q-learning data: none</span>
+        <span class="storage-neural" data-storage-neural>Neural network data: none</span>
         <span class="storage-dqn" data-storage-dqn>DQN data: none</span>
         <span class="storage-tree" data-storage-tree>Decision tree data: none</span>
         <span class="storage-genetic" data-storage-genetic>Genetic data: none</span>
@@ -217,7 +221,7 @@ export class Hud {
       <div class="bottom-action-bar">
         <button type="button" data-bottom-car-reset>↺ CAR</button><button type="button" data-bottom-track>✦ TRACK</button>
         <button type="button" data-all-action="start">▶ START ALL</button><button type="button" data-all-action="stop">■ STOP ALL</button><button type="button" data-all-action="reset">↺ RESET ALL</button><button type="button" data-all-action="next" title="Advance every family to its next episode or generation">⏭ NEXT ALL</button>
-        <select data-ai-visualization><option value="showBestOnly">Best only</option><option value="showTop10" selected>Top 10</option><option value="showTop25">Top 25</option><option value="showAll">All agents</option><option value="showSelectedFamilyOnly">Selected family</option><option value="hideAI">Hide AI</option></select>
+        <select data-ai-visualization><option value="showBestOnly">Best only</option><option value="showTop10" selected>Top 10</option><option value="showTop25">Top 25</option><option value="showSelectedFamilyOnly">Selected family</option><option value="hideAI">Hide AI</option></select>
       </div>
 
     `;
@@ -230,6 +234,8 @@ export class Hud {
     this.storageStatus = Hud.requireElement(root, '[data-storage-status]');
     this.storageTime = Hud.requireElement(root, '[data-storage-time]');
     this.storageMessage = Hud.requireElement(root, '[data-storage-message]');
+    this.storageQLearning = Hud.requireElement(root, '[data-storage-q-learning]');
+    this.storageNeuralNetwork = Hud.requireElement(root, '[data-storage-neural]');
     this.storageDQN = Hud.requireElement(root, '[data-storage-dqn]');
     this.cameraZoom = Hud.requireElement(root, '[data-camera-zoom]');
     this.cameraMode = Hud.requireElement(root, '[data-camera-mode]');
@@ -247,7 +253,7 @@ export class Hud {
     this.panelMenuToggle = Hud.requireElement(root,'[data-panel-menu-toggle]');
     this.panelMenuItems = Hud.requireElement(root,'[data-panel-menu-items]');
     this.visualizationSelect = Hud.requireElement(root,'[data-ai-visualization]');
-    this.statisticsPanel = new StatisticsPanel(Hud.requireElement(root,'[data-statistics-root]'),{onExport:actions.onExportStats,onClear:actions.onClearStats,onClearCrashPoints:actions.onClearCrashPoints,initialCrashPointVisibility:actions.initialCrashPointVisibility,onCrashPointVisibility:actions.onCrashPointVisibility,onCrashPointFamiliesChange:actions.onCrashPointFamiliesChange});
+    this.statisticsPanel = new StatisticsPanel(Hud.requireElement(root,'[data-statistics-root]'),{onExport:actions.onExportStats,onClear:actions.onClearStats,onClearCrashPoints:actions.onClearCrashPoints,initialCrashPointVisibility:actions.initialCrashPointVisibility,onCrashPointVisibility:actions.onCrashPointVisibility,onDisplayedFamiliesChange:actions.onDisplayedFamiliesChange});
 
     Hud.requireElement<HTMLButtonElement>(root, '[data-reset]').addEventListener('click', actions.onResetCar);
     Hud.requireElement<HTMLButtonElement>(root, '[data-new-track]').addEventListener(
@@ -420,6 +426,8 @@ export class Hud {
       : '—';
     this.storageMessage.textContent = storage.message;
     this.storageMessage.className = `storage-message${storage.isError ? ' storage-message--error' : ''}`;
+    this.storageQLearning.textContent = `Q-learning data: ${storage.containsQLearning ? 'yes' : 'none'}`;
+    this.storageNeuralNetwork.textContent = `Neural network data: ${storage.containsNeuralNetwork ? 'yes' : 'none'}`;
     this.storageDQN.textContent = `DQN data: ${storage.containsDQN ? 'yes' : 'none'}`;
     this.storageDecisionTree.textContent = `Decision tree data: ${storage.containsDecisionTree ? 'yes' : 'none'}`;
     this.storageGenetic.textContent = `Genetic data: ${storage.containsGenetic ? 'yes' : 'none'}`;
@@ -428,7 +436,7 @@ export class Hud {
     storageIndicator?.classList.toggle('storage-indicator--saved', storage.hasSavedData);
     const now = performance.now();
     if (this.forceFamilyRender || now >= this.nextFamilySnapshotAt) {
-      this.latestFamilies=createFamilySummaries(qLearning,neural,dqn,decisionTree,genetic,neat);
+      this.latestFamilies=applyScopedStatistics(createFamilySummaries(qLearning,neural,dqn,decisionTree,genetic,neat),stats.snapshots,stats.currentTrackRun?.trackRunId);
       if(this.forceFamilyRender||!this.summaryRoot.matches(':hover'))this.renderFamilySummary();
       if(this.forceFamilyRender||!this.detailsRoot.matches(':hover'))this.renderSelectedFamily();
       this.nextFamilySnapshotAt=now+Math.min(DEFAULT_UI_REFRESH_CONFIG.familyPanelRefreshMs,DEFAULT_UI_REFRESH_CONFIG.selectedFamilyPanelRefreshMs);
@@ -438,7 +446,7 @@ export class Hud {
 
   private renderFamilySummary(): void {
     if (!this.latestFamilies.length) return;
-    const markup=`<div class="family-table family-table--summary"><div class="family-table__head"><span>Family</span><span>State</span><span>Gen./Ep.</span><span>Active</span><span>Current</span><span>Best</span></div>${this.latestFamilies.map(f=>`<button type="button" class="family-row${f.kind===this.selectedFamily?' family-row--selected':''}" data-family-kind="${f.kind}"><span><i style="background:${f.color}"></i>${f.name}</span><b class="${f.running?'is-running':''}">${f.running?'RUN':'STOP'}</b><span>${f.generationValue}</span><span>${f.activeAgents}/${f.totalAgents}</span><span>${Hud.formatScore(f.currentBestScore)}</span><span>${Hud.formatScore(f.bestScore)}</span></button>`).join('')}</div>`;
+    const markup=`<div class="family-table family-table--summary"><div class="family-table__head"><span>Family</span><span>State</span><span>Gen./Ep.</span><span>Active</span><span>Episode best</span><span>Global best</span></div>${this.latestFamilies.map(f=>`<button type="button" class="family-row${f.kind===this.selectedFamily?' family-row--selected':''}" data-family-kind="${f.kind}"><span><i style="background:${f.color}"></i>${f.name}</span><b class="${f.running?'is-running':''}">${f.running?'RUN':'STOP'}</b><span>${f.generationValue}</span><span>${f.activeAgents}/${f.totalAgents}</span><span>${Hud.formatScore(f.currentBestScore)}</span><span>${Hud.formatScore(f.bestScore)}</span></button>`).join('')}</div>`;
     if(markup===this.lastFamilySummaryMarkup)return;
     this.lastFamilySummaryMarkup=markup;
     this.summaryRoot.innerHTML=markup;

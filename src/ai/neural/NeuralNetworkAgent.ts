@@ -7,6 +7,7 @@ import { calculateReward } from '../common/AIReward';
 import { createNormalizedAIInput } from '../common/AIInput';
 import { NeuralNetworkBrain } from './NeuralNetworkBrain';
 import type { NeuralInput, NeuralNetworkConfig, NeuralOutput } from './NeuralNetworkTypes';
+import { createSlowEliminationState, resetSlowEliminationState, updateSlowElimination, type AgentDoneReason } from '../common/AgentElimination';
 
 const IDLE_INPUT: DriverInput = {
   throttle: false,
@@ -22,12 +23,14 @@ export class NeuralNetworkAgent implements DriverController {
   bestProgress = 0;
   steps = 0;
   stuckSteps = 0;
+  lapCompleted=false;doneReason:AgentDoneReason='none';
 
   private input: DriverInput = IDLE_INPUT;
   private previousProgress = 0;
   private lapProgress = 0;
   private decisionSteps = 0;
   private progressDirection = 0;
+  private readonly slowState=createSlowEliminationState(0,0,0);
 
   constructor(
     readonly id: number,
@@ -52,6 +55,7 @@ export class NeuralNetworkAgent implements DriverController {
     this.lapProgress = 0;
     this.decisionSteps = 0;
     this.progressDirection = 0;
+    this.lapCompleted=false;this.doneReason='none';resetSlowEliminationState(this.slowState,this.car.state.progress,this.car.state.position.x,this.car.state.position.y);
     this.chooseInput(track);
   }
 
@@ -82,6 +86,7 @@ export class NeuralNetworkAgent implements DriverController {
       this.car.state.progress,
       this.lapProgress,
     );
+    this.lapCompleted=completedLap;
     const reachedStepLimit = this.steps >= config.maxStepsPerGeneration;
     const wrongDirection = progressDelta < -0.00002;
     this.score += calculateReward(
@@ -96,17 +101,19 @@ export class NeuralNetworkAgent implements DriverController {
       config.reward,
     );
 
-    if (offTrack || stuck || completedLap || reachedStepLimit) {
-      this.active = false;
-      this.input = IDLE_INPUT;
+    if (offTrack || completedLap || reachedStepLimit || stuck) {
+      this.deactivate(offTrack?'offTrack':completedLap?'lapComplete':reachedStepLimit?'maxSteps':'stuck');
       return;
     }
+    if(updateSlowElimination({state:this.slowState,config:config.elimination,stepCount:this.steps,progress:this.car.state.progress,x:this.car.state.position.x,y:this.car.state.position.y,normalizedSpeed:this.car.state.speed/520})==='tooSlow'){this.deactivate('tooSlow');return;}
 
     if (this.decisionSteps >= config.decisionInterval) {
       this.decisionSteps = 0;
       this.chooseInput(track);
     }
   }
+
+  deactivate(reason:Exclude<AgentDoneReason,'none'>):void{if(!this.active)return;this.active=false;this.doneReason=reason;this.input=IDLE_INPUT;}
 
   private chooseInput(track: Track): void {
     const output = this.brain.forward(this.createInput(track));

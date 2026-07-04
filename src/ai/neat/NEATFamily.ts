@@ -2,7 +2,7 @@ import { FAMILY_COLORS } from '../../config/colors';
 import type { Vector2 } from '../../math/Vector2';
 import type { Track } from '../../track/Track';
 import { filterVisibleAgents, type AIVisualizationMode } from '../../ui/AIVisualizationSettings';
-import { createRuntimeTelemetry } from '../common/AIStatsTelemetry';
+import { createRuntimeTelemetry, FamilyTerminationTracker } from '../common/AIStatsTelemetry';
 import { DEFAULT_REWARD_CONFIG, type AIRewardConfig } from '../common/AIReward';
 import { NEATAgent } from './NEATAgent';
 import { DEFAULT_NEAT_CONFIG } from './NEATConfig';
@@ -11,8 +11,9 @@ import { NEATGenome } from './NEATGenome';
 import { NEATInnovation } from './NEATInnovation';
 import { NEATSpecies, speciatePopulation } from './NEATSpecies';
 import type { NEATConfig, NEATDoneReasonStats, NEATGenerationEndReason, NEATStats, SerializedNEATFamily } from './NEATTypes';
+import { PATIENT_AGENT_ELIMINATION_CONFIG, mergeEliminationConfig, type AgentEliminationConfig } from '../common/AgentElimination';
 
-type Overrides = Partial<Omit<NEATConfig, 'reward'>> & { reward?: Partial<AIRewardConfig> };
+type Overrides = Partial<Omit<NEATConfig, 'reward'|'elimination'>> & { reward?: Partial<AIRewardConfig>;elimination?:Partial<AgentEliminationConfig> };
 
 export class NEATFamily {
   private config: NEATConfig;
@@ -29,6 +30,7 @@ export class NEATFamily {
   private lastGenerationEndReason: NEATGenerationEndReason = 'none';
   private lastDoneReasonStats: NEATDoneReasonStats = emptyDoneReasonStats();
   private stateRevision = 0;
+  private readonly terminationTracker=new FamilyTerminationTracker();
 
   constructor(config: Overrides = {}) { this.config = createConfig(config); }
 
@@ -46,6 +48,7 @@ export class NEATFamily {
     this.bestEverScore = Number.NEGATIVE_INFINITY; this.bestGenome = null;
     this.species = []; this.innovation = new NEATInnovation(); this.nextSpeciesId = 1;
     this.generationStep = 0; this.currentDynamicMaxSteps = 0; this.lastGenerationEndReason = 'none'; this.lastDoneReasonStats = emptyDoneReasonStats();
+    this.terminationTracker.resetTrack();
     this.stateRevision += 1;
   }
 
@@ -56,6 +59,7 @@ export class NEATFamily {
 
   handleTrackChange(track: Track): void {
     if (!this.generation) return;
+    this.terminationTracker.resetTrack();
     this.capture(this.population());
     this.generationStep = 0; this.currentDynamicMaxSteps = this.dynamicMaxSteps(track); this.prepare(track, this.agents.map(agent => agent.genome.clone())); this.stateRevision += 1;
   }
@@ -88,6 +92,7 @@ export class NEATFamily {
     for (const agent of this.agents) { if (agent.active) active += 1; sum += agent.score; current = Math.max(current, agent.score); }
     const has = this.agents.length > 0;
     const displayedGenome = this.currentBestGenome();
+    const currentDoneReasonStats=countDoneReasons(this.agents);
     return {
       running: this.running, generation: this.generation, activeAgents: active, totalAgents: this.config.agentCount,
       currentBestScore: has ? current : 0, bestEverScore: has ? Math.max(this.bestEverScore, current) : 0,
@@ -102,12 +107,12 @@ export class NEATFamily {
       weightMutationRate: this.config.weightMutationRate, addNodeRate: this.config.addNodeRate,
       addConnectionRate: this.config.addConnectionRate, crossoverRate: this.config.crossoverRate, eliteCount: this.config.eliteCount,
       generationStep: this.generationStep, dynamicMaxSteps: this.currentDynamicMaxSteps, lastGenerationEndReason: this.lastGenerationEndReason,
-      doneReasonStats: { ...this.lastDoneReasonStats }, stateRevision: this.stateRevision,
+      doneReasonStats: currentDoneReasonStats, stateRevision: this.stateRevision,
     };
   }
 
   getFollowTarget(): Vector2 | null { return this.leader()?.car.state.position ?? null; }
-  getRuntimeTelemetry() { return createRuntimeTelemetry(this.agents, this.config.stuckStepLimit); }
+  getRuntimeTelemetry() { return createRuntimeTelemetry(this.agents, this.config.stuckStepLimit,this.terminationTracker.totals); }
 
   getBestGenomeText(): string {
     const genome = this.currentBestGenome();
@@ -136,6 +141,7 @@ export class NEATFamily {
     this.bestEverScore = data.bestScore; this.generation = Math.max(0, Math.floor(data.generation)); this.running = false;
     this.lastGenerationEndReason = data.lastGenerationEndReason ?? 'none';
     this.lastDoneReasonStats = { ...emptyDoneReasonStats(), ...data.lastDoneReasonStats };
+    this.terminationTracker.resetTrack();
     this.generationStep = 0; this.currentDynamicMaxSteps = this.dynamicMaxSteps(track); this.stateRevision += 1;
     const genomes = data.genomes.map(NEATGenome.deserialize);
     if (genomes.length) { this.config.agentCount = genomes.length; this.prepare(track, genomes); } else this.agents = [];
@@ -156,6 +162,7 @@ export class NEATFamily {
     }
     this.lastGenerationEndReason = reason;
     this.lastDoneReasonStats = countDoneReasons(this.agents);
+    this.terminationTracker.completeEpisode(this.agents,this.config.stuckStepLimit);
     if (this.config.debugGenerationEndLog) console.info(
       `NEAT generation ${this.generation} ended: reason=${reason} activeBeforeEnd=${activeBeforeEnd}`,
       { ...this.lastDoneReasonStats, bestScore: Math.max(...this.agents.map(agent => agent.score)) },
@@ -206,11 +213,11 @@ export class NEATFamily {
 }
 
 function createConfig(overrides: Overrides): NEATConfig {
-  return { ...DEFAULT_NEAT_CONFIG, ...overrides, reward: { ...DEFAULT_REWARD_CONFIG, ...overrides.reward } };
+  return { ...DEFAULT_NEAT_CONFIG, ...overrides, elimination:mergeEliminationConfig(PATIENT_AGENT_ELIMINATION_CONFIG,overrides.elimination), reward: { ...DEFAULT_REWARD_CONFIG, ...overrides.reward } };
 }
 
 function emptyDoneReasonStats(): NEATDoneReasonStats {
-  return { offTrack:0, stuck:0, maxAgentSteps:0, lapComplete:0, familyTimeout:0, manualNextGeneration:0, invalidOutput:0, invalidState:0 };
+  return { offTrack:0, stuck:0, tooSlow:0, maxAgentSteps:0, lapComplete:0, familyTimeout:0, manualNextGeneration:0, invalidOutput:0, invalidState:0 };
 }
 
 function countDoneReasons(agents: NEATAgent[]): NEATDoneReasonStats {

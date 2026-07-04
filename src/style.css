@@ -124,6 +124,7 @@ body {
 .hud__statistics { position:absolute; top:90px; left:16px; width:min(650px,calc(100vw - 32px)); padding:12px; }
 .hud__statistics .panel__body { max-height:calc(100vh - 170px); overflow:auto; overscroll-behavior:contain; cursor:default; touch-action:pan-y; }
 .stats-controls { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:9px; }
+.stats-controls--scope { flex-wrap:wrap; justify-content:flex-start; }
 .stats-controls label { display:flex; align-items:center; gap:7px; color:#91a79c; font-size:10px; font-weight:700; }
 .stats-controls select { min-height:32px; padding:0 28px 0 9px; border:1px solid rgba(255,255,255,.14); border-radius:7px; color:#e2ebe6; background:#10231c; font-size:11px; }
 .stats-family-caption { display:flex; align-items:center; margin:0 0 6px; color:#91a79c; font-size:10px; font-weight:700; }
@@ -137,7 +138,18 @@ body {
 .stats-cards small { display:flex; align-items:center; margin-bottom:4px; color:#789087; font-size:8px; font-weight:700; text-transform:uppercase; }
 .stats-cards b { color:#e4ece7; font-size:12px; }
 .stats-chart { display:block; width:100%; height:220px; border:1px solid rgba(255,255,255,.07); border-radius:9px; background:rgba(3,12,9,.3); }
+.stats-chart-tools { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 6px; color:#789087; font-size:9px; }
+.stats-chart-tools button { min-height:27px; padding:0 8px; font-size:8px; }
+.stats-chart--interactive { cursor:grab; touch-action:none; }
+.stats-chart--interactive.is-dragging { cursor:grabbing; }
 .stats-chart--performance { height:180px; margin-top:7px; }
+.stats-matrix-control { display:flex; align-items:center; gap:7px; margin:0 0 7px; color:#91a79c; font-size:10px; font-weight:700; }
+.stats-matrix-control select { min-height:30px; padding:0 26px 0 8px; border:1px solid rgba(255,255,255,.14); border-radius:7px; color:#e2ebe6; background:#10231c; font-size:10px; }
+.stats-matrix-wrap { max-width:100%; overflow:auto; border:1px solid rgba(255,255,255,.07); border-radius:9px; }
+.stats-matrix { width:max-content; min-width:100%; border-collapse:collapse; color:#b8c8c0; font-size:9px; }
+.stats-matrix th,.stats-matrix td { min-width:72px; padding:7px 8px; border-right:1px solid rgba(255,255,255,.06); border-bottom:1px solid rgba(255,255,255,.06); text-align:center; white-space:nowrap; }
+.stats-matrix th:first-child { position:sticky; left:0; z-index:1; min-width:112px; color:#dce7e1; background:#0b1d16; text-align:left; }
+.stats-matrix thead th { color:#91a79c; background:#0d2119; font-weight:800; }
 .stats-columns { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
 .stats-list { display:flex; flex-direction:column; gap:5px; }
 .stats-list>div { display:flex; flex-direction:column; gap:2px; padding:7px 8px; border-left:3px solid rgba(110,231,162,.4); background:rgba(255,255,255,.025); }
@@ -186,7 +198,7 @@ body {
 select option { font-size:13px; }
 .track-stats span { font-size:9px; }
 .track-stats b { font-size:12px; }
-.storage-time,.storage-message,.storage-dqn,.storage-tree,.storage-genetic,.storage-neat { font-size:10px; }
+.storage-time,.storage-message,.storage-q-learning,.storage-neural,.storage-dqn,.storage-tree,.storage-genetic,.storage-neat { font-size:10px; }
 
 .panel {
   border: 1px solid rgba(220, 238, 227, 0.12);
@@ -497,6 +509,8 @@ select option { font-size:13px; }
 
 .storage-time,
 .storage-message,
+.storage-q-learning,
+.storage-neural,
 .storage-dqn {
   display: block;
   margin-top: 7px;
@@ -509,6 +523,8 @@ select option { font-size:13px; }
   color: #9bb0a6;
 }
 
+.storage-q-learning { color: #38bdf8; }
+.storage-neural { color: #c084fc; }
 .storage-dqn {
   color: #fb8a9b;
 }
@@ -816,7 +832,7 @@ button:active {
 .camera-actions button { min-height:35px; font-size:9px; line-height:1.2; }
 .hud__camera small { font-size:10px; }
 .storage-header b { font-size:12px; }
-.storage-time,.storage-message,.storage-dqn,.storage-tree,.storage-genetic,.storage-neat { font-size:11px; }
+.storage-time,.storage-message,.storage-q-learning,.storage-neural,.storage-dqn,.storage-tree,.storage-genetic,.storage-neat { font-size:11px; }
 .storage-actions button { min-height:35px; font-size:9px; }
 .key-description b,.shortcut span { font-size:11px; }
 .key-description small { font-size:10px; }

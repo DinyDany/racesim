@@ -15,7 +15,8 @@ import type {
   SerializedNeuralFamily,
 } from './NeuralNetworkTypes';
 import { filterVisibleAgents, type AIVisualizationMode } from '../../ui/AIVisualizationSettings';
-import { createRuntimeTelemetry } from '../common/AIStatsTelemetry';
+import { createRuntimeTelemetry, FamilyTerminationTracker } from '../common/AIStatsTelemetry';
+import { DEFAULT_AGENT_ELIMINATION_CONFIG, countAgentDoneReasons, mergeEliminationConfig, type AgentEliminationConfig } from '../common/AgentElimination';
 
 export const DEFAULT_NEURAL_CONFIG: NeuralNetworkConfig = {
   agentCount: 100,
@@ -30,10 +31,12 @@ export const DEFAULT_NEURAL_CONFIG: NeuralNetworkConfig = {
   decisionInterval: 6,
   layerSizes: [8, 12, 8, 3],
   reward: DEFAULT_REWARD_CONFIG,
+  elimination: DEFAULT_AGENT_ELIMINATION_CONFIG,
 };
 
-type NeuralConfigOverrides = Partial<Omit<NeuralNetworkConfig, 'reward'>> & {
+type NeuralConfigOverrides = Partial<Omit<NeuralNetworkConfig, 'reward'|'elimination'>> & {
   reward?: Partial<AIRewardConfig>;
+  elimination?:Partial<AgentEliminationConfig>;
 };
 
 export class NeuralNetworkFamily {
@@ -43,6 +46,7 @@ export class NeuralNetworkFamily {
   private generation = 0;
   private bestEverScore = Number.NEGATIVE_INFINITY;
   private bestBrain: NeuralNetworkBrain | null = null;
+  private readonly terminationTracker=new FamilyTerminationTracker();
 
   constructor(config: NeuralConfigOverrides = {}) {
     this.config = createConfig(config);
@@ -65,6 +69,7 @@ export class NeuralNetworkFamily {
     this.generation = 0;
     this.bestEverScore = Number.NEGATIVE_INFINITY;
     this.bestBrain = null;
+    this.terminationTracker.resetTrack();
   }
 
   nextGeneration(track: Track): void {
@@ -72,11 +77,13 @@ export class NeuralNetworkFamily {
       this.beginGeneration(track, createRandomPopulation(this.config));
       return;
     }
-    this.evolveGeneration(track);
+    for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');this.evolveGeneration(track);
   }
 
   handleTrackChange(track: Track): void {
     if (this.generation === 0) return;
+    for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');
+    this.terminationTracker.resetTrack();
     this.captureBest(this.getScoredPopulation());
     const brains = this.agents.map((agent) => agent.brain.clone());
     this.beginGeneration(track, brains);
@@ -132,6 +139,7 @@ export class NeuralNetworkFamily {
       eliteCount: this.config.eliteCount,
       crossoverRate: this.config.crossoverRate,
       networkShape: this.config.layerSizes.join('–'),
+      doneReasonStats:countAgentDoneReasons(this.agents),
     };
   }
 
@@ -142,7 +150,7 @@ export class NeuralNetworkFamily {
     }
     return leader?.car.state.position ?? null;
   }
-  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit);}
+  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit,this.terminationTracker.totals);}
 
   serialize(): SerializedNeuralFamily {
     let serializedBestScore = this.bestEverScore;
@@ -180,6 +188,7 @@ export class NeuralNetworkFamily {
     this.bestEverScore = data.bestScore;
     this.generation = Math.max(0, Math.floor(data.generation));
     this.running = false;
+    this.terminationTracker.resetTrack();
 
     if (brains.length > 0) {
       this.config.agentCount = brains.length;
@@ -190,6 +199,7 @@ export class NeuralNetworkFamily {
   }
 
   private evolveGeneration(track: Track): void {
+    this.terminationTracker.completeEpisode(this.agents,this.config.stuckStepLimit);
     const population = this.getScoredPopulation();
     this.captureBest(population);
     this.beginGeneration(track, createNextGeneration(population, this.config));
@@ -255,6 +265,7 @@ function createConfig(overrides: NeuralConfigOverrides): NeuralNetworkConfig {
   return {
     ...DEFAULT_NEURAL_CONFIG,
     ...overrides,
+    elimination:mergeEliminationConfig(DEFAULT_AGENT_ELIMINATION_CONFIG,overrides.elimination),
     layerSizes: [...(overrides.layerSizes ?? DEFAULT_NEURAL_CONFIG.layerSizes)],
     reward: {
       ...DEFAULT_REWARD_CONFIG,

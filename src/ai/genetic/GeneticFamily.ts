@@ -8,19 +8,21 @@ import { createNextGeneticGeneration, createRandomGeneticPopulation, type Scored
 import { GeneticGenome } from './GeneticGenome';
 import type { GeneticConfig, GeneticStats, SerializedGeneticFamily } from './GeneticTypes';
 import { filterVisibleAgents, type AIVisualizationMode } from '../../ui/AIVisualizationSettings';
-import { createRuntimeTelemetry } from '../common/AIStatsTelemetry';
+import { createRuntimeTelemetry, FamilyTerminationTracker } from '../common/AIStatsTelemetry';
+import { DEFAULT_AGENT_ELIMINATION_CONFIG, countAgentDoneReasons, mergeEliminationConfig, type AgentEliminationConfig } from '../common/AgentElimination';
 
-type Overrides = Partial<Omit<GeneticConfig, 'reward'>> & { reward?: Partial<AIRewardConfig> };
+type Overrides = Partial<Omit<GeneticConfig, 'reward'|'elimination'>> & { reward?: Partial<AIRewardConfig>;elimination?:Partial<AgentEliminationConfig> };
 
 export class GeneticFamily {
   private config: GeneticConfig; private agents: GeneticAgent[] = []; private running = false;
   private generation = 0; private bestEverScore = Number.NEGATIVE_INFINITY; private bestGenome: GeneticGenome | null = null;
+  private readonly terminationTracker=new FamilyTerminationTracker();
   constructor(config: Overrides = {}) { this.config = createConfig(config); }
   start(track: Track): void { if (this.generation === 0 || this.agents.every(a => !a.active)) this.begin(track, createRandomGeneticPopulation(this.config)); this.running = true; }
   stop(): void { this.running = false; }
-  reset(): void { this.running = false; this.agents = []; this.generation = 0; this.bestEverScore = Number.NEGATIVE_INFINITY; this.bestGenome = null; }
-  nextGeneration(track: Track): void { this.generation === 0 ? this.begin(track, createRandomGeneticPopulation(this.config)) : this.evolve(track); }
-  handleTrackChange(track: Track): void { if (!this.generation) return; this.capture(this.population()); this.begin(track, this.agents.map(a => a.genome.clone())); }
+  reset(): void { this.running = false; this.agents = []; this.generation = 0; this.bestEverScore = Number.NEGATIVE_INFINITY; this.bestGenome = null;this.terminationTracker.resetTrack(); }
+  nextGeneration(track: Track): void { if(this.generation===0)this.begin(track,createRandomGeneticPopulation(this.config));else{for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');this.evolve(track);} }
+  handleTrackChange(track: Track): void { if (!this.generation) return;for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');this.capture(this.population());this.terminationTracker.resetTrack(); this.begin(track, this.agents.map(a => a.genome.clone())); }
   update(dt: number, track: Track): void { if (!this.running) return; let active = 0; for (const agent of this.agents) { agent.update(dt, track, this.config); if (agent.active) active += 1; } if (!active) this.evolve(track); }
   draw(context: CanvasRenderingContext2D, mode: AIVisualizationMode = 'showTop10', selected = true): void {
     const leader = this.leader();
@@ -38,10 +40,11 @@ export class GeneticFamily {
       currentBestScore: has ? current : 0, bestEverScore: has ? Math.max(this.bestEverScore, current) : 0,
       averageScore: has ? sum / this.agents.length : 0, eliteCount: this.config.eliteCount,
       mutationRate: this.config.mutationRate, mutationStrength: this.config.mutationStrength,
-      crossoverRate: this.config.crossoverRate, tournamentSize: this.config.tournamentSize, geneCount: this.config.geneCount };
+      crossoverRate: this.config.crossoverRate, tournamentSize: this.config.tournamentSize, geneCount: this.config.geneCount,
+      doneReasonStats:countAgentDoneReasons(this.agents) };
   }
   getFollowTarget(): Vector2 | null { return this.leader()?.car.state.position ?? null; }
-  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit);}
+  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit,this.terminationTracker.totals);}
   getBestGenomeText(): string { let genome = this.bestGenome, score = this.bestEverScore; for (const a of this.agents) if (a.score > score) { score = a.score; genome = a.genome; } return genome ? `best score: ${score.toFixed(2)}\n\n${genome.toText()}` : 'No evaluated genome is available yet.'; }
   serialize(): SerializedGeneticFamily {
     let genome = this.bestGenome, score = this.bestEverScore; for (const a of this.agents) if (a.score > score) { score = a.score; genome = a.genome; }
@@ -52,10 +55,10 @@ export class GeneticFamily {
     if (data.type !== 'genetic-family' || data.version !== 1) throw new Error('Unsupported genetic-family save.');
     this.config = createConfig(data.config); const genomes = data.genomes.map(GeneticGenome.deserialize);
     this.bestGenome = data.bestGenome ? GeneticGenome.deserialize(data.bestGenome) : null; this.bestEverScore = data.bestScore;
-    this.generation = Math.max(0, Math.floor(data.generation)); this.running = false;
+    this.generation = Math.max(0, Math.floor(data.generation)); this.running = false;this.terminationTracker.resetTrack();
     if (genomes.length) { this.config.agentCount = genomes.length; this.prepare(track, genomes); } else this.agents = [];
   }
-  private evolve(track: Track): void { const pop = this.population(); this.capture(pop); this.begin(track, createNextGeneticGeneration(pop, this.config)); }
+  private evolve(track: Track): void { this.terminationTracker.completeEpisode(this.agents,this.config.stuckStepLimit);const pop = this.population(); this.capture(pop); this.begin(track, createNextGeneticGeneration(pop, this.config)); }
   private population(): ScoredGenome[] { return this.agents.map(a => ({ genome: a.genome, score: a.score })); }
   private capture(pop: ScoredGenome[]): void { for (const item of pop) if (item.score > this.bestEverScore) { this.bestEverScore = item.score; this.bestGenome = item.genome.clone(); } }
   private begin(track: Track, genomes: GeneticGenome[]): void { this.generation += 1; this.prepare(track, genomes); }
@@ -63,4 +66,4 @@ export class GeneticFamily {
   private leader(): GeneticAgent | undefined { let leader: GeneticAgent | undefined; for (const a of this.agents) if (a.active && (!leader || a.score > leader.score)) leader = a; return leader; }
 }
 
-function createConfig(overrides: Overrides): GeneticConfig { return { ...DEFAULT_GENETIC_CONFIG, ...overrides, reward: { ...DEFAULT_REWARD_CONFIG, ...overrides.reward } }; }
+function createConfig(overrides: Overrides): GeneticConfig { return { ...DEFAULT_GENETIC_CONFIG, ...overrides, elimination:mergeEliminationConfig(DEFAULT_AGENT_ELIMINATION_CONFIG,overrides.elimination), reward: { ...DEFAULT_REWARD_CONFIG, ...overrides.reward } }; }

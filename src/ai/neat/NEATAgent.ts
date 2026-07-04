@@ -9,6 +9,7 @@ import { calculateReward } from '../common/AIReward';
 import { NEATBrain } from './NEATBrain';
 import type { NEATGenome } from './NEATGenome';
 import type { NEATAgentDoneReason, NEATConfig } from './NEATTypes';
+import { createSlowEliminationState, resetSlowEliminationState, updateSlowElimination } from '../common/AgentElimination';
 
 const IDLE: DriverInput = { throttle: false, brake: false, steerLeft: false, steerRight: false };
 
@@ -21,6 +22,7 @@ export class NEATAgent implements DriverController {
   private input: DriverInput = IDLE;
   private lapProgress = 0; private progressDirection = 0; private decisionSteps = 0;
   private movementAnchor = new Vector2();
+  private readonly slowState=createSlowEliminationState(0,0,0);
 
   constructor(readonly id: number, readonly genome: NEATGenome, track: Track) {
     this.brain = new NEATBrain(genome);
@@ -33,6 +35,7 @@ export class NEATAgent implements DriverController {
     this.car.reset(track); this.active = true; this.lapCompleted = false; this.score = 0; this.adjustedFitness = 0;
     this.bestProgress = 0; this.steps = 0; this.stuckSteps = 0; this.previousProgress = this.car.state.progress;
     this.doneReason = 'none'; this.movementAnchor.copy(this.car.state.position);
+    resetSlowEliminationState(this.slowState,this.car.state.progress,this.car.state.position.x,this.car.state.position.y);
     this.lapProgress = 0; this.progressDirection = 0; this.decisionSteps = 0; this.chooseInput(track, config);
   }
 
@@ -57,6 +60,7 @@ export class NEATAgent implements DriverController {
     if (this.lapCompleted) { this.deactivate('lapComplete'); return; }
     if (limit) { this.deactivate('maxAgentSteps'); return; }
     if (stuck) { this.deactivate('stuck'); return; }
+    if(updateSlowElimination({state:this.slowState,config:config.elimination,stepCount:this.steps,progress:this.car.state.progress,x:this.car.state.position.x,y:this.car.state.position.y,normalizedSpeed:this.car.state.speed/520})==='tooSlow'){this.deactivate('tooSlow');return;}
     if (this.decisionSteps >= config.decisionInterval) { this.decisionSteps = 0; this.chooseInput(track, config); }
   }
 

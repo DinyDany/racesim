@@ -9,12 +9,14 @@ import {
 } from './QLearningAgent';
 import { QTable, type SerializedQTable } from './QTable';
 import { filterVisibleAgents, type AIVisualizationMode } from '../../ui/AIVisualizationSettings';
-import { createRuntimeTelemetry } from '../common/AIStatsTelemetry';
+import { createRuntimeTelemetry, FamilyTerminationTracker } from '../common/AIStatsTelemetry';
+import { PATIENT_AGENT_ELIMINATION_CONFIG, countAgentDoneReasons, mergeEliminationConfig, type AgentDoneReasonStats, type AgentEliminationConfig } from '../common/AgentElimination';
 
 export type QLearningConfig = QLearningAgentConfig & {
   epsilon: number;
   epsilonMin: number;
   epsilonDecay: number;
+  elimination: AgentEliminationConfig;
   agentCount: number;
 };
 
@@ -31,6 +33,7 @@ export type QLearningStats = {
   learningRate: number;
   discountFactor: number;
   epsilonDecay: number;
+  doneReasonStats:AgentDoneReasonStats;
 };
 
 export type SerializedQLearningFamily = {
@@ -53,6 +56,7 @@ export const DEFAULT_Q_LEARNING_CONFIG: QLearningConfig = {
   maxStepsPerEpisode: 7500,
   decisionInterval: 6,
   stuckStepLimit: 420,
+  elimination: PATIENT_AGENT_ELIMINATION_CONFIG,
   reward: DEFAULT_REWARD_CONFIG,
 };
 
@@ -64,8 +68,9 @@ export class QLearningFamily {
   private episode = 0;
   private epsilon: number;
   private bestEverScore = Number.NEGATIVE_INFINITY;
+  private readonly terminationTracker=new FamilyTerminationTracker();
 
-  constructor(config: Partial<Omit<QLearningConfig, 'reward'>> & { reward?: Partial<AIRewardConfig> } = {}) {
+  constructor(config: Partial<Omit<QLearningConfig, 'reward'|'elimination'>> & { reward?: Partial<AIRewardConfig>;elimination?:Partial<AgentEliminationConfig> } = {}) {
     this.config = createConfig(config);
     this.epsilon = this.config.epsilon;
   }
@@ -88,16 +93,19 @@ export class QLearningFamily {
     this.episode = 0;
     this.epsilon = this.config.epsilon;
     this.bestEverScore = Number.NEGATIVE_INFINITY;
+    this.terminationTracker.resetTrack();
   }
 
   nextEpisode(track: Track): void {
-    if (this.episode > 0) this.finishEpisode();
+    if (this.episode > 0) {for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');this.finishEpisode();}
     this.beginEpisode(track);
   }
 
   handleTrackChange(track: Track): void {
     if (this.episode === 0) return;
+    for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');
     this.finishEpisode();
+    this.terminationTracker.resetTrack();
     this.beginEpisode(track);
   }
 
@@ -154,6 +162,7 @@ export class QLearningFamily {
       learningRate: this.config.learningRate,
       discountFactor: this.config.discountFactor,
       epsilonDecay: this.config.epsilonDecay,
+      doneReasonStats:countAgentDoneReasons(this.agents),
     };
   }
 
@@ -164,7 +173,7 @@ export class QLearningFamily {
     }
     return leader?.car.state.position ?? null;
   }
-  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit);}
+  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit,this.terminationTracker.totals);}
 
   serialize(): SerializedQLearningFamily {
     const currentBest = this.agents.reduce(
@@ -201,6 +210,7 @@ export class QLearningFamily {
     );
     this.bestEverScore = Number.isFinite(data.bestScore) ? data.bestScore : 0;
     this.running = false;
+    this.terminationTracker.resetTrack();
 
     if (this.episode > 0) {
       this.prepareAgents(track);
@@ -228,6 +238,7 @@ export class QLearningFamily {
   }
 
   private finishEpisode(): void {
+    this.terminationTracker.completeEpisode(this.agents,this.config.stuckStepLimit);
     for (const agent of this.agents) {
       this.bestEverScore = Math.max(this.bestEverScore, agent.score);
     }
@@ -265,11 +276,12 @@ export class QLearningFamily {
 }
 
 function createConfig(
-  overrides: Partial<Omit<QLearningConfig, 'reward'>> & { reward?: Partial<AIRewardConfig> },
+  overrides: Partial<Omit<QLearningConfig, 'reward'|'elimination'>> & { reward?: Partial<AIRewardConfig>;elimination?:Partial<AgentEliminationConfig> },
 ): QLearningConfig {
   return {
     ...DEFAULT_Q_LEARNING_CONFIG,
     ...overrides,
+    elimination:mergeEliminationConfig(PATIENT_AGENT_ELIMINATION_CONFIG,overrides.elimination),
     reward: {
       ...DEFAULT_REWARD_CONFIG,
       ...overrides.reward,

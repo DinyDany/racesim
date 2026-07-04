@@ -1,271 +1,118 @@
-import { aggregateOverview } from '../../stats/StatsAggregator';
-import type { ChartSeries, FamilyStatsSnapshot, StatsMetric, StatsViewData } from '../../stats/StatsTypes';
+import { aggregateOverview,getAllTracksSummary,getTrackByTrackMatrix,latestSnapshotsByFamily } from '../../stats/StatsAggregator';
+import type { AllTracksFamilySummary,ChartSeries,FamilyStatsSnapshot,MatrixMetric,StatsMetric,StatsScope,StatsViewData } from '../../stats/StatsTypes';
 import type { AIFamilyKind } from '../AIFamilyUI';
 import { BarChart } from './BarChart';
 import { LineChart } from './LineChart';
 import { DEFAULT_UI_REFRESH_CONFIG } from '../UIRefreshConfig';
 
-type Actions = {
-  onExport: (format: 'json' | 'csv') => void;
-  onClear: () => void;
-  onClearCrashPoints: () => void;
-  initialCrashPointVisibility: boolean;
-  onCrashPointVisibility: (visible: boolean) => void;
-  onCrashPointFamiliesChange: (families: ReadonlySet<AIFamilyKind>) => void;
-};
+type Actions={onExport:(format:'json'|'csv')=>void;onClear:()=>void;onClearCrashPoints:()=>void;initialCrashPointVisibility:boolean;onCrashPointVisibility:(visible:boolean)=>void;onDisplayedFamiliesChange:(families:ReadonlySet<AIFamilyKind>)=>void};
+type DescribedValue=[label:string,value:string|number,description:string];
 
-type DescribedValue = [label: string, value: string | number, description: string];
-
-const METRICS: Array<[StatsMetric, string]> = [
-  ['currentBestScore', 'Current best'],
-  ['allTimeBestScore', 'All-time best'],
-  ['averageScore', 'Average score'],
-  ['averageProgress', 'Average progress'],
-  ['completedLaps', 'Completed laps'],
-  ['survivalRate', 'Survival rate'],
-  ['crashCount', 'Crash count'],
+const SCOPES:Array<[StatsScope,string]>=[['currentTrack','Current track'],['allTracks','All tracks']];
+const METRICS:Array<[StatsMetric,string]>=[
+  ['currentBestScore','Current episode best'],['currentTrackBestScore','Current track best'],['globalBestScore','Global best'],
+  ['averageScore','Average score'],['averageProgress','Average progress'],['bestProgress','Best progress'],['lapCompletionRate','Lap completion rate'],
+  ['currentEpisodeSurvivalRate','Current episode survival'],['currentEpisodeCrashCount','Current episode crashes'],['currentEpisodeStuckCount','Current episode stuck'],['completedLaps','Completed laps'],['generalizationScore','Generalization score'],
 ];
+const MATRIX_METRICS:Array<[MatrixMetric,string]>=[['rank','Rank'],['normalizedScore','Normalized score'],['bestProgress','Best progress'],['completedLaps','Completed laps']];
 
-export class StatisticsPanel {
-  private metric: StatsMetric = 'allTimeBestScore';
-  private selectedOnly = false;
-  private enabled = new Set<AIFamilyKind>();
-  private initialized = false;
-  private line?: LineChart;
-  private performanceLine?: LineChart;
-  private bars?: BarChart;
-  private lastKey = '';
-  private latest?: StatsViewData;
-  private currentSelected: AIFamilyKind = 'qLearning';
-  private displayedFamilyKey = '';
-  private nextVisibilityCheckAt = 0;
-  private readonly tooltip: HTMLDivElement;
-  private tooltipAnchor?: HTMLElement;
+export class StatisticsPanel{
+  private scope:StatsScope='currentTrack';private metric:StatsMetric='currentTrackBestScore';private matrixMetric:MatrixMetric='rank';private selectedOnly=false;
+  private enabled=new Set<AIFamilyKind>();private initialized=false;private line?:LineChart;private performanceLine?:LineChart;private bars?:BarChart;
+  private lastKey='';private latest?:StatsViewData;private currentSelected:AIFamilyKind='qLearning';private displayedFamilyKey='';private nextVisibilityCheckAt=0;
+  private readonly tooltip:HTMLDivElement;private tooltipAnchor?:HTMLElement;
 
-  constructor(private readonly root: HTMLElement, private readonly actions: Actions) {
-    root.innerHTML = `
-      <div class="stats-controls">
-        <label>Metric ${helpIcon('Selects which value is plotted in the learning curves and family comparison chart.')}<select data-stats-metric>${METRICS.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select></label>
-        <label class="stats-switch"><input type="checkbox" data-stats-selected/> Selected family only ${helpIcon('Limits every statistic and chart in this panel to the family selected in the AI Families panel.')}</label>
+  constructor(private readonly root:HTMLElement,private readonly actions:Actions){
+    root.innerHTML=`
+      <div class="stats-controls stats-controls--scope">
+        <label>Scope ${helpIcon('Limits every card, chart, comparison, and matrix to the selected measurement scope.')}<select data-stats-scope>${SCOPES.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
+        <label>Metric ${helpIcon('Selects the value plotted in learning curves and family comparison. Too slow remains a termination statistic, not a main metric.')}<select data-stats-metric>${METRICS.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
+        <label class="stats-switch"><input type="checkbox" data-stats-selected/> Selected family only ${helpIcon('Limits statistics to the family selected in AI Families.')}</label>
       </div>
-      <div class="stats-family-caption">Displayed families ${helpIcon('Only checked families are included in the statistics and crash-point overlay.')}</div>
-      <div class="stats-family-toggles" data-stats-families></div>
-      <section>${sectionTitle('Overview', 'A compact summary calculated from the latest snapshot of every displayed family.')}<div class="stats-cards" data-stats-overview></div></section>
-      <section>${sectionTitle('Learning curves', 'Shows the selected metric over time. Each color represents one displayed AI family.')}<canvas class="stats-chart" data-stats-line></canvas></section>
-      <section>${sectionTitle('Family comparison', 'Compares the latest value of the selected metric across the displayed AI families.')}<canvas class="stats-chart" data-stats-bars></canvas></section>
-      <section data-stats-neat-section hidden>${sectionTitle('NEAT diagnostics', 'Topology and speciation metrics for the NEAT population. These values describe structural evolution rather than driving score alone.')}<div class="stats-cards" data-stats-neat></div></section>
-      <div class="stats-columns">
-        <section>${sectionTitle('Survival / crashes', 'For each family, Active shows the percentage of agents that are still driving. Crashed and stuck are failed agents, while laps shows the number of completed circuits in the latest snapshot.')}<div class="stats-list" data-stats-survival></div><div class="stats-crash-controls"><span>Latest 1,200 crash points ${helpIcon('A rolling buffer keeps only the newest 1,200 crash events. The track overlay displays points that belong to the current track seed.')}</span><label class="stats-crash-visibility"><input type="checkbox" data-stats-show-crashes ${actions.initialCrashPointVisibility?'checked':''}/> SHOW ON TRACK</label><button data-stats-clear-crashes>CLEAR CRASH POINTS</button><small data-stats-crash-count>0 points</small></div></section>
-        <section>${sectionTitle('Progress / distance', 'For each family, average and best show lap completion from 0–100%, while speed is the family’s mean current simulation speed.')}<div class="stats-list" data-stats-progress></div></section>
-      </div>
-      <section>${sectionTitle('Performance', 'Runtime measurements used to spot simulation, AI update, rendering, and memory bottlenecks.')}<div class="stats-cards" data-stats-performance></div><canvas class="stats-chart stats-chart--performance" data-stats-performance-chart></canvas></section>
+      <div class="stats-family-caption">Displayed families ${helpIcon('Only checked families are included in statistics and the crash-point overlay.')}</div><div class="stats-family-toggles" data-stats-families></div>
+      <section>${sectionTitle('Overview','Scope-aware summary. Current track records never inherit easier-track scores.')}<div class="stats-cards" data-stats-overview></div></section>
+      <section>${sectionTitle('Learning curves','Shows the selected metric over time. Use the wheel to zoom, drag to pan, and double-click to reset.')}<div class="stats-chart-tools"><span>Wheel: zoom · drag: pan · double-click: reset</span><button type="button" data-stats-line-reset>RESET ZOOM</button></div><canvas class="stats-chart" data-stats-line></canvas></section>
+      <section>${sectionTitle('Family comparison','Compares the selected metric across displayed families. All-tracks values use track-level aggregates where appropriate.')}<canvas class="stats-chart" data-stats-bars></canvas></section>
+      <section>${sectionTitle('All tracks summary','Track-normalized family performance, ranking, wins, consistency, and generalization.')}<div class="stats-list" data-stats-all-tracks></div></section>
+      <section>${sectionTitle('Track-by-track matrix','Families are rows and measurement runs are columns; this is a comparison matrix, not a track-run list.')}
+        <label class="stats-matrix-control">Matrix metric <select data-stats-matrix-metric>${MATRIX_METRICS.map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label><div class="stats-matrix-wrap" data-stats-matrix></div></section>
+      <section>${sectionTitle('Generalization','Combines average normalized score with consistency across at least two tracks.')}<div class="stats-list" data-stats-generalization></div></section>
+      <div class="stats-columns"><section>${sectionTitle('Survival / crashes','Crashed, stuck, and too slow remain separate termination categories.')}<div class="stats-list" data-stats-survival></div><div class="stats-crash-controls"><span>Latest 1,200 crash points ${helpIcon('The overlay only displays events from the current track run.')}</span><label class="stats-crash-visibility"><input type="checkbox" data-stats-show-crashes ${actions.initialCrashPointVisibility?'checked':''}/> SHOW ON TRACK</label><button data-stats-clear-crashes>CLEAR CRASH POINTS</button><small data-stats-crash-count>0 points</small></div></section>
+      <section>${sectionTitle('Progress / distance','Average and best lap progress plus current simulation speed.')}<div class="stats-list" data-stats-progress></div></section></div>
+      <section>${sectionTitle('Performance','Runtime measurements for simulation, AI update, rendering, and memory.')}<div class="stats-cards" data-stats-performance></div><canvas class="stats-chart stats-chart--performance" data-stats-performance-chart></canvas></section>
       <div class="stats-export"><button data-stats-json>EXPORT JSON</button><button data-stats-csv>EXPORT CSV</button><button class="button--danger" data-stats-clear>CLEAR STATISTICS</button></div>`;
 
-    this.tooltip = document.createElement('div');
-    this.tooltip.className = 'stats-tooltip';
-    this.tooltip.id = 'statistics-tooltip';
-    this.tooltip.role = 'tooltip';
-    this.tooltip.hidden = true;
-    document.body.append(this.tooltip);
-    this.bindTooltips();
-
-    this.line = new LineChart(this.require<HTMLCanvasElement>('[data-stats-line]'));
-    this.performanceLine = new LineChart(this.require<HTMLCanvasElement>('[data-stats-performance-chart]'));
-    this.bars = new BarChart(this.require<HTMLCanvasElement>('[data-stats-bars]'));
-    this.require<HTMLSelectElement>('[data-stats-metric]').addEventListener('change', (event) => {
-      this.metric = (event.currentTarget as HTMLSelectElement).value as StatsMetric;
-      this.invalidate();
-    });
-    this.require<HTMLInputElement>('[data-stats-selected]').addEventListener('change', (event) => {
-      this.selectedOnly = (event.currentTarget as HTMLInputElement).checked;
-      this.invalidate();
-    });
-    this.require('[data-stats-json]').addEventListener('click', () => actions.onExport('json'));
-    this.require('[data-stats-csv]').addEventListener('click', () => actions.onExport('csv'));
-    this.require('[data-stats-clear]').addEventListener('click', () => { actions.onClear(); this.invalidate(); });
-    this.require('[data-stats-clear-crashes]').addEventListener('click', () => { actions.onClearCrashPoints(); this.lastKey = ''; });
-    this.require<HTMLInputElement>('[data-stats-show-crashes]').addEventListener('change', (event) => actions.onCrashPointVisibility((event.currentTarget as HTMLInputElement).checked));
+    this.tooltip=document.createElement('div');this.tooltip.className='stats-tooltip';this.tooltip.id='statistics-tooltip';this.tooltip.role='tooltip';this.tooltip.hidden=true;document.body.append(this.tooltip);this.bindTooltips();
+    this.line=new LineChart(this.require<HTMLCanvasElement>('[data-stats-line]'),true);this.performanceLine=new LineChart(this.require<HTMLCanvasElement>('[data-stats-performance-chart]'));this.bars=new BarChart(this.require<HTMLCanvasElement>('[data-stats-bars]'));this.require('[data-stats-line-reset]').addEventListener('click',()=>this.line?.resetZoom());
+    const metricSelect=this.require<HTMLSelectElement>('[data-stats-metric]');metricSelect.value=this.metric;metricSelect.addEventListener('change',event=>{this.metric=(event.currentTarget as HTMLSelectElement).value as StatsMetric;this.line?.resetZoom();this.invalidate();});
+    const scopeSelect=this.require<HTMLSelectElement>('[data-stats-scope]');scopeSelect.value=this.scope;scopeSelect.addEventListener('change',event=>{this.scope=(event.currentTarget as HTMLSelectElement).value as StatsScope;this.line?.resetZoom();this.invalidate();});
+    const matrixSelect=this.require<HTMLSelectElement>('[data-stats-matrix-metric]');matrixSelect.value=this.matrixMetric;matrixSelect.addEventListener('change',event=>{this.matrixMetric=(event.currentTarget as HTMLSelectElement).value as MatrixMetric;this.invalidate();});
+    this.require<HTMLInputElement>('[data-stats-selected]').addEventListener('change',event=>{this.selectedOnly=(event.currentTarget as HTMLInputElement).checked;this.invalidate();});
+    this.require('[data-stats-json]').addEventListener('click',()=>actions.onExport('json'));this.require('[data-stats-csv]').addEventListener('click',()=>actions.onExport('csv'));this.require('[data-stats-clear]').addEventListener('click',()=>{actions.onClear();this.invalidate();});
+    this.require('[data-stats-clear-crashes]').addEventListener('click',()=>{actions.onClearCrashPoints();this.lastKey='';});this.require<HTMLInputElement>('[data-stats-show-crashes]').addEventListener('change',event=>actions.onCrashPointVisibility((event.currentTarget as HTMLInputElement).checked));
   }
 
-  update(data: StatsViewData, selected: AIFamilyKind): void {
-    this.latest = data;
-    this.currentSelected = selected;
-    if (!this.initialized) {
-      for (const family of data.families) this.enabled.add(family.kind);
-      this.initialized = true;
-    }
-    this.notifyDisplayedFamilies(selected);
-    const key = `${data.sampleCount}:${data.crashEvents.length}:${this.metric}:${this.selectedOnly}:${selected}:${[...this.enabled].join(',')}`;
-    if (key === this.lastKey) return;
-    const now=performance.now();
-    if(now<this.nextVisibilityCheckAt)return;
-    this.nextVisibilityCheckAt=now+DEFAULT_UI_REFRESH_CONFIG.statisticsPanelRefreshMs;
-    if(!this.isVisible())return;
-    this.lastKey = key;
+  update(data:StatsViewData,selected:AIFamilyKind):void{
+    this.latest=data;this.currentSelected=selected;if(!this.initialized){for(const family of data.families)this.enabled.add(family.kind);this.initialized=true;}this.notifyDisplayedFamilies(selected);
+    const key=`${data.sampleCount}:${data.crashEvents.length}:${data.currentTrackRun?.trackRunId}:${this.scope}:${this.metric}:${this.matrixMetric}:${this.selectedOnly}:${selected}:${[...this.enabled].join(',')}`;if(key===this.lastKey)return;
+    const now=performance.now();if(now<this.nextVisibilityCheckAt)return;this.nextVisibilityCheckAt=now+DEFAULT_UI_REFRESH_CONFIG.statisticsPanelRefreshMs;if(!this.isVisible())return;this.lastKey=key;
+    const families=data.families.filter(family=>(!this.selectedOnly||family.kind===selected)&&this.enabled.has(family.kind)),kinds=new Set(families.map(family=>family.kind));
+    const scopeSnapshots=filterByScope(data,this.scope).filter(item=>kinds.has(item.familyKind));const latest=latestSnapshotsByFamily(scopeSnapshots);this.renderFamilyToggles(data,selected);
+    const allTracksSummary=getAllTracksSummary(scopeSnapshots),summaryMap=new Map(allTracksSummary.map(item=>[item.familyKind,item]));
+    this.renderOverview(data,latest,scopeSnapshots,allTracksSummary);
 
-    const families = data.families.filter((family) => (!this.selectedOnly || family.kind === selected) && this.enabled.has(family.kind));
-    const kinds = new Set(families.map((family) => family.kind));
-    const snapshots = data.snapshots.filter((item) => kinds.has(item.familyKind));
-    const latest = families.map((family) => latestFor(data.snapshots, family.kind)).filter((item): item is FamilyStatsSnapshot => Boolean(item));
-    this.renderFamilyToggles(data, selected);
-
-    const overview = aggregateOverview(latest, data.snapshots);
-    const overviewValues: DescribedValue[] = [
-      ['Best family', overview.bestFamily, 'The family with the highest all-time best score among the currently displayed families.'],
-      ['All-time best', Math.round(overview.bestScore).toLocaleString('en-US'), 'The highest score recorded by any displayed family, rounded to a whole number.'],
-      ['Most laps', overview.mostLapsCount > 0 ? `${overview.mostLaps} · ${overview.mostLapsCount}` : '—', 'The family with the most completed laps across the retained training history. This remains empty until at least one lap is completed.'],
-      ['Most reliable', overview.reliabilityScore === null ? '—' : `${overview.mostReliable} · ${percent(overview.reliabilityScore)}`, 'Long-term reliability based on completed laps compared with crashes and stuck agents across retained episodes and generations. Small samples are balanced to avoid misleading winners.'],
-      ['Fastest learner', overview.fastestLearner, 'The family whose all-time best score improved the most since its first recorded snapshot.'],
-      ['Active AI', `${overview.totalActive} / ${overview.totalAgents}`, 'The number of currently active agents divided by the total agents in the displayed families.'],
-    ];
-    this.require('[data-stats-overview]').innerHTML = overviewValues.map(card).join('');
-
-    const series: ChartSeries[] = families.map((family) => ({
-      label: family.name,
-      color: family.color,
-      points: snapshots.filter((item) => item.familyKind === family.kind).map((item) => ({ x: item.timestamp, y: Number(item[this.metric]) || 0 })),
-    }));
+    const series:ChartSeries[]=families.map(family=>({label:family.name,color:family.color,points:this.metric==='generalizationScore'
+      ? generalizationPoints(scopeSnapshots.filter(item=>item.familyKind===family.kind),summaryMap.get(family.kind)?.generalizationScore)
+      : scopeSnapshots.filter(item=>item.familyKind===family.kind).map(item=>({x:item.timestamp,y:snapshotMetric(item,this.metric)}))}));
     this.line?.draw(series);
-    this.bars?.draw(latest.map((item) => ({
-      label: item.familyName,
-      value: Number(item[this.metric]) || 0,
-      color: data.families.find((family) => family.kind === item.familyKind)?.color ?? '#fff',
-    })));
+    this.bars?.draw(families.map(family=>{const item=latest.find(snapshot=>snapshot.familyKind===family.kind),summary=summaryMap.get(family.kind);return{label:family.name,value:comparisonValue(item,summary,this.metric,this.scope),color:family.color};}));
 
-    const neatFamily = families.find(family => family.kind === 'neat');
-    const neatSection = this.require<HTMLElement>('[data-stats-neat-section]');
-    neatSection.hidden = !neatFamily;
-    if (neatFamily) {
-      const diagnostics = neatFamily.sections
-        .filter(section => section.title === 'Species' || section.title === 'Genome' || section.title === 'Evolution' || section.title === 'Generation End')
-        .flatMap(section => section.metrics)
-        .filter(item => ['Species count', 'Best nodes', 'Connections', 'Enabled connections', 'Innovation counter', 'Weight mutation', 'Add node', 'Add connection',
-          'Reason', 'Off track', 'Stuck', 'Max steps', 'Lap complete', 'Family timeout', 'Manual next', 'Invalid output', 'Invalid state'].includes(item.label));
-      this.require('[data-stats-neat]').innerHTML = diagnostics.map(item => card([
-        item.label,
-        item.value,
-        `Current NEAT ${item.label.toLowerCase()} value from the latest family snapshot.`,
-      ])).join('');
-    }
-
-    this.require('[data-stats-survival]').innerHTML = latest.map((item) => row(
-      item.familyName,
-      `${Math.round(item.survivalRate * 100)}% active · ${item.crashCount} crashed · ${item.stuckCount} stuck · ${item.completedLaps} laps`,
-    )).join('') || empty();
-    this.require('[data-stats-crash-count]').textContent = `${data.crashEvents.length} points`;
-    this.require('[data-stats-progress]').innerHTML = latest.map((item) => row(
-      item.familyName,
-      `average ${percent(item.averageProgress)} · best ${percent(item.bestProgress)} · speed ${Math.round(item.averageSpeed)}`,
-    )).join('') || empty();
-
-    const perf = data.performance.at(-1);
-    const performanceValues: DescribedValue[] = [
-      ['FPS', perf ? perf.fps.toFixed(0) : '—', 'Frames rendered per second. Higher is smoother; around 60 FPS is the usual target.'],
-      ['Frame time', perf ? `${perf.frameTime.toFixed(1)} ms` : '—', 'Total time required for one frame. At 60 FPS the available budget is about 16.7 ms.'],
-      ['Update', perf ? `${perf.updateTime.toFixed(1)} ms` : '—', 'CPU time spent updating the simulation during the latest measured frame.'],
-      ['AI update', perf ? `${perf.aiUpdateTime.toFixed(1)} ms` : '—', 'CPU time spent specifically on AI decisions and training updates.'],
-      ['Render', perf ? `${perf.renderTime.toFixed(1)} ms` : '—', 'CPU time spent drawing the track, cars, effects, and overlays.'],
-      ['Active / rendered AI', perf ? `${perf.activeAgents} / ${perf.renderedAgents}` : '—', 'The number of agents still running compared with the number currently drawn on the canvas.'],
-      ['Visualization', perf ? visualizationLabel(perf.renderedMode) : '—', 'The active filter that decides which AI cars are visible on the canvas.'],
-      ['Memory', perf?.memoryMb ? `${perf.memoryMb.toFixed(1)} MB` : 'unavailable', 'Approximate JavaScript heap usage when the browser exposes memory statistics.'],
-    ];
-    this.require('[data-stats-performance]').innerHTML = performanceValues.map(card).join('');
-    this.performanceLine?.draw([
-      { label: 'FPS', color: '#6ee7a2', points: data.performance.map((item) => ({ x: item.timestamp, y: item.fps })) },
-      { label: 'Frame ms', color: '#ffca69', points: data.performance.map((item) => ({ x: item.timestamp, y: item.frameTime })) },
-    ]);
+    this.require('[data-stats-all-tracks]').innerHTML=allTracksSummary.map(item=>row(item.familyName,`${item.trackCount} tracks · ${item.tracksWithLapCompleted} with laps · ${item.wins} wins · rank ${item.averageRank.toFixed(2)} · normalized ${formatNumber(item.averageNormalizedScore)}`)).join('')||empty('Not enough scope data yet');
+    this.renderMatrix(scopeSnapshots);
+    this.require('[data-stats-generalization]').innerHTML=allTracksSummary.map(item=>row(item.familyName,item.generalizationScore===undefined?`${item.trackCount} track · not enough data`:`${item.trackCount} tracks · consistency ${percent(item.consistencyScore)} · score ${formatNumber(item.generalizationScore)}`)).join('')||empty('Not enough tracks yet');
+    this.require('[data-stats-survival]').innerHTML=latest.map(item=>row(item.familyName,`episode: ${percent(item.currentEpisodeSurvivalRate)} surviving · ${item.currentEpisodeCrashCount} crashed · ${item.currentEpisodeStuckCount} stuck · ${item.currentEpisodeTooSlowCount} too slow · track totals: ${item.currentTrackCrashTotal} crashed · ${item.currentTrackStuckTotal} stuck · ${item.currentTrackTooSlowTotal} too slow`)).join('')||empty();
+    this.require('[data-stats-crash-count]').textContent=`${filterCrashEvents(data,this.scope).length} points`;
+    this.require('[data-stats-progress]').innerHTML=latest.map(item=>row(item.familyName,`average ${percent(item.averageProgress)} · best ${percent(item.bestProgress)} · speed ${Math.round(item.averageSpeed)}`)).join('')||empty();
+    this.renderPerformance(data);
   }
 
-  private renderFamilyToggles(data: StatsViewData, selected: AIFamilyKind): void {
-    const container = this.require('[data-stats-families]');
-    container.innerHTML = data.families.map((family) => `<label style="--family-color:${family.color}"><input type="checkbox" data-stats-family="${family.kind}" ${this.enabled.has(family.kind) ? 'checked' : ''} ${this.selectedOnly && family.kind !== selected ? 'disabled' : ''}/>${family.name}</label>`).join('');
-    container.querySelectorAll<HTMLInputElement>('[data-stats-family]').forEach((input) => input.addEventListener('change', () => {
-      const kind = input.dataset.statsFamily as AIFamilyKind;
-      if (input.checked) this.enabled.add(kind); else this.enabled.delete(kind);
-      this.invalidate();
-    }));
+  private renderOverview(data:StatsViewData,latest:FamilyStatsSnapshot[],snapshots:FamilyStatsSnapshot[],summary:AllTracksFamilySummary[]):void{
+    if(!snapshots.length){this.require('[data-stats-overview]').innerHTML=empty('Not enough data yet');return;}
+    const overview=aggregateOverview(latest,snapshots),bestNormalized=[...latest].sort((a,b)=>normalizedTrackBest(b)-normalizedTrackBest(a))[0],bestSummary=[...summary].sort((a,b)=>b.averageNormalizedScore-a.averageNormalizedScore)[0],general=[...summary].filter(item=>item.generalizationScore!==undefined).sort((a,b)=>(b.generalizationScore??0)-(a.generalizationScore??0))[0];
+    const values:DescribedValue[]=this.scope==='currentTrack'&&data.currentTrackRun?[
+      ['Track seed',data.currentTrackRun.trackSeed,'Seed of the current measurement run.'],['Archetype',data.currentTrackRun.trackArchetype??'—','Generated track archetype.'],['Track length',`${Math.round(data.currentTrackRun.trackLength).toLocaleString('en-US')} px`,'Centerline length used for score normalization.'],['Difficulty',data.currentTrackRun.trackDifficulty??'—','Generated track difficulty.'],['Elapsed',duration(latest[0]?.elapsedOnTrackMs??0),'Elapsed time in the current track run.'],['Best family',overview.bestFamily,'Highest current-track best score among displayed families.'],['Current track best',formatNumber(overview.bestScore),'Best score limited to this track run.'],['Best normalized',bestNormalized?`${bestNormalized.familyName} · ${formatNumber(normalizedTrackBest(bestNormalized))}`:'—','Best track-run record per 1000 px of track.']
+    ]:[
+      ['Tracks measured',new Set(snapshots.map(item=>item.trackRunId)).size,'Distinct measurement runs in this scope.'],['Best family',bestSummary?.familyName??'—','Highest average normalized score across tracks in scope.'],['Best normalized',formatNumber(bestSummary?.averageNormalizedScore??0),'Average track-best score per 1000 px.'],['Generalization',general?`${general.familyName} · ${formatNumber(general.generalizationScore??0)}`:'Not enough data','Average normalized score multiplied by consistency.'],['Most laps',overview.mostLapsCount?`${overview.mostLaps} · ${overview.mostLapsCount}`:'—','Most completed laps in scope.'],['Most reliable',overview.reliabilityScore===null?'—':`${overview.mostReliable} · ${percent(overview.reliabilityScore)}`,'Lap success relative to failures.'],['Active AI',`${overview.totalActive} / ${overview.totalAgents}`,'Active agents in latest scoped snapshots.'],['Session elapsed',duration(latest[0]?.elapsedInSessionMs??0),'Elapsed time in the current statistics session.']
+    ];this.require('[data-stats-overview]').innerHTML=values.map(card).join('');
   }
 
-  private invalidate(): void {
-    this.lastKey = '';
-    this.nextVisibilityCheckAt=0;
-    if (this.latest) this.update(this.latest, this.currentSelected);
-  }
-
-  private isVisible():boolean {
-    const panel=this.root.closest<HTMLElement>('.panel');
-    return Boolean(panel&&panel.style.display!=='none'&&!panel.classList.contains('panel--collapsed'));
-  }
-
-  private notifyDisplayedFamilies(selected:AIFamilyKind):void {
-    const families=[...this.enabled].filter((kind)=>!this.selectedOnly||kind===selected);
-    const key=[...families].sort().join(',');
-    if(key===this.displayedFamilyKey)return;
-    this.displayedFamilyKey=key;
-    this.actions.onCrashPointFamiliesChange(new Set(families));
-  }
-
-  private bindTooltips():void {
-    const findIcon=(target:EventTarget|null):HTMLElement|undefined=>target instanceof Element
-      ? target.closest<HTMLElement>('.stats-help') ?? undefined
-      : undefined;
-    const showFromPointer=(event:PointerEvent):void=>{
-      const icon=findIcon(event.target);
-      if(icon&&this.root.contains(icon)){this.showTooltip(icon);return;}
-      this.hideTooltip();
-    };
-    this.root.addEventListener('pointerover',showFromPointer);
-    this.root.addEventListener('pointermove',showFromPointer);
-    this.root.addEventListener('pointerleave',()=>this.hideTooltip());
-    this.root.addEventListener('focusin',(event)=>{const icon=findIcon(event.target);if(icon)this.showTooltip(icon);});
-    this.root.addEventListener('focusout',()=>this.hideTooltip());
-    this.root.addEventListener('scroll',()=>this.hideTooltip(),true);
-  }
-
-  private showTooltip(icon:HTMLElement):void {
-    const description=icon.dataset.tooltip;
-    if(!description)return;
-    if(this.tooltipAnchor!==icon)this.tooltipAnchor?.removeAttribute('aria-describedby');
-    this.tooltipAnchor=icon;
-    this.tooltip.textContent=description;
-    this.tooltip.hidden=false;
-    icon.setAttribute('aria-describedby',this.tooltip.id);
-    const anchor=icon.getBoundingClientRect();
-    const bounds=this.tooltip.getBoundingClientRect();
-    const margin=12;
-    let left=anchor.left;
-    if(left+bounds.width>window.innerWidth-margin)left=anchor.right-bounds.width;
-    left=Math.max(margin,Math.min(left,window.innerWidth-bounds.width-margin));
-    let top=anchor.bottom+8;
-    if(top+bounds.height>window.innerHeight-margin)top=anchor.top-bounds.height-8;
-    top=Math.max(margin,Math.min(top,window.innerHeight-bounds.height-margin));
-    this.tooltip.style.left=`${Math.round(left)}px`;
-    this.tooltip.style.top=`${Math.round(top)}px`;
-  }
-
-  private hideTooltip():void {
-    this.tooltipAnchor?.removeAttribute('aria-describedby');
-    this.tooltipAnchor=undefined;
-    this.tooltip.hidden=true;
-  }
-
-  private require<T extends HTMLElement = HTMLElement>(selector: string): T {
-    const element = this.root.querySelector<T>(selector);
-    if (!element) throw new Error(`Missing statistics element: ${selector}`);
-    return element;
-  }
+  private renderMatrix(snapshots:FamilyStatsSnapshot[]):void{const matrix=getTrackByTrackMatrix(snapshots,this.matrixMetric),root=this.require('[data-stats-matrix]');if(matrix.columns.length<2){root.innerHTML=empty('Need at least 2 tracks');return;}root.innerHTML=`<table class="stats-matrix"><thead><tr><th>Family</th>${matrix.columns.map(column=>`<th title="${escapeAttribute(column.trackRunId)}">${escapeHtml(column.label)}</th>`).join('')}</tr></thead><tbody>${matrix.rows.map(row=>`<tr><th>${escapeHtml(row.familyName)}</th>${matrix.columns.map(column=>`<td>${matrixValue(row.values[column.trackRunId],this.matrixMetric)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;}
+  private renderPerformance(data:StatsViewData):void{const perf=data.performance.at(-1),values:DescribedValue[]=[['FPS',perf?perf.fps.toFixed(0):'—','Frames rendered per second.'],['Frame time',perf?`${perf.frameTime.toFixed(1)} ms`:'—','Total frame duration.'],['Update',perf?`${perf.updateTime.toFixed(1)} ms`:'—','Simulation update CPU time.'],['AI update',perf?`${perf.aiUpdateTime.toFixed(1)} ms`:'—','AI update CPU time.'],['Render',perf?`${perf.renderTime.toFixed(1)} ms`:'—','Canvas rendering CPU time.'],['Active / rendered AI',perf?`${perf.activeAgents} / ${perf.renderedAgents}`:'—','Active compared with rendered agents.'],['Visualization',perf?visualizationLabel(perf.renderedMode):'—','Current AI drawing filter.'],['Memory',perf?.memoryMb?`${perf.memoryMb.toFixed(1)} MB`:'unavailable','Approximate JavaScript heap usage.']];this.require('[data-stats-performance]').innerHTML=values.map(card).join('');this.performanceLine?.draw([{label:'FPS',color:'#6ee7a2',points:data.performance.map(item=>({x:item.timestamp,y:item.fps}))},{label:'Frame ms',color:'#ffca69',points:data.performance.map(item=>({x:item.timestamp,y:item.frameTime}))}]);}
+  private renderFamilyToggles(data:StatsViewData,selected:AIFamilyKind):void{const container=this.require('[data-stats-families]');container.innerHTML=data.families.map(family=>`<label style="--family-color:${family.color}"><input type="checkbox" data-stats-family="${family.kind}" ${this.enabled.has(family.kind)?'checked':''} ${this.selectedOnly&&family.kind!==selected?'disabled':''}/>${family.name}</label>`).join('');container.querySelectorAll<HTMLInputElement>('[data-stats-family]').forEach(input=>input.addEventListener('change',()=>{const kind=input.dataset.statsFamily as AIFamilyKind;if(input.checked)this.enabled.add(kind);else this.enabled.delete(kind);this.invalidate();}));}
+  private invalidate():void{this.lastKey='';this.nextVisibilityCheckAt=0;if(this.latest)this.update(this.latest,this.currentSelected);}
+  private isVisible():boolean{const panel=this.root.closest<HTMLElement>('.panel');return Boolean(panel&&panel.style.display!=='none'&&!panel.classList.contains('panel--collapsed'));}
+  private notifyDisplayedFamilies(selected:AIFamilyKind):void{const families=[...this.enabled].filter(kind=>!this.selectedOnly||kind===selected),key=[...families].sort().join(',');if(key===this.displayedFamilyKey)return;this.displayedFamilyKey=key;this.actions.onDisplayedFamiliesChange(new Set(families));}
+  private bindTooltips():void{const find=(target:EventTarget|null):HTMLElement|undefined=>target instanceof Element?target.closest<HTMLElement>('.stats-help')??undefined:undefined;const show=(event:PointerEvent):void=>{const icon=find(event.target);if(icon&&this.root.contains(icon)){this.showTooltip(icon);return;}this.hideTooltip();};this.root.addEventListener('pointerover',show);this.root.addEventListener('pointermove',show);this.root.addEventListener('pointerleave',()=>this.hideTooltip());this.root.addEventListener('focusin',event=>{const icon=find(event.target);if(icon)this.showTooltip(icon);});this.root.addEventListener('focusout',()=>this.hideTooltip());this.root.addEventListener('scroll',()=>this.hideTooltip(),true);}
+  private showTooltip(icon:HTMLElement):void{const description=icon.dataset.tooltip;if(!description)return;if(this.tooltipAnchor!==icon)this.tooltipAnchor?.removeAttribute('aria-describedby');this.tooltipAnchor=icon;this.tooltip.textContent=description;this.tooltip.hidden=false;icon.setAttribute('aria-describedby',this.tooltip.id);const anchor=icon.getBoundingClientRect(),bounds=this.tooltip.getBoundingClientRect(),margin=12;let left=anchor.left;if(left+bounds.width>window.innerWidth-margin)left=anchor.right-bounds.width;left=Math.max(margin,Math.min(left,window.innerWidth-bounds.width-margin));let top=anchor.bottom+8;if(top+bounds.height>window.innerHeight-margin)top=anchor.top-bounds.height-8;this.tooltip.style.left=`${Math.round(left)}px`;this.tooltip.style.top=`${Math.round(Math.max(margin,Math.min(top,window.innerHeight-bounds.height-margin)))}px`;}
+  private hideTooltip():void{this.tooltipAnchor?.removeAttribute('aria-describedby');this.tooltipAnchor=undefined;this.tooltip.hidden=true;}
+  private require<T extends HTMLElement=HTMLElement>(selector:string):T{const element=this.root.querySelector<T>(selector);if(!element)throw new Error(`Missing statistics element: ${selector}`);return element;}
 }
 
-function latestFor(items: FamilyStatsSnapshot[], kind: AIFamilyKind): FamilyStatsSnapshot | undefined {
-  for (let index = items.length - 1; index >= 0; index -= 1) if (items[index].familyKind === kind) return items[index];
-  return undefined;
-}
-
-function percent(value: number): string { return `${(value * 100).toFixed(1)}%`; }
-function card([label, value, description]: DescribedValue): string { return `<span><small>${label}${helpIcon(description)}</small><b>${value}</b></span>`; }
-function row(label: string, value: string): string { return `<div><b>${label}</b><span>${value}</span></div>`; }
-function sectionTitle(label: string, description: string): string { return `<h3>${label}${helpIcon(description)}</h3>`; }
-function helpIcon(description: string): string { return `<span class="stats-help" tabindex="0" role="img" aria-label="Help: ${escapeAttribute(description)}" data-tooltip="${escapeAttribute(description)}">?</span>`; }
-function escapeAttribute(value: string): string { return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); }
-function empty(): string { return '<div class="stats-empty">Not enough data yet</div>'; }
-function visualizationLabel(mode: string): string { return ({ showAll: 'All agents', showBestOnly: 'Best only', showTop10: 'Top 10', showTop25: 'Top 25', showActiveOnly: 'Active only', hideAI: 'AI hidden', showSelectedFamilyOnly: 'Selected family' } as Record<string, string>)[mode] ?? mode; }
+function filterByScope(data:StatsViewData,scope:StatsScope):FamilyStatsSnapshot[]{switch(scope){case'currentTrack':return data.currentTrackRun?data.snapshots.filter(item=>item.trackRunId===data.currentTrackRun?.trackRunId):[];case'allTracks':return data.snapshots;}}
+function filterCrashEvents(data:StatsViewData,scope:StatsScope){switch(scope){case'currentTrack':return data.currentTrackRun?data.crashEvents.filter(item=>item.trackRunId===data.currentTrackRun?.trackRunId):[];case'allTracks':return data.crashEvents;}}
+function snapshotMetric(item:FamilyStatsSnapshot,metric:StatsMetric):number{return metric==='generalizationScore'?0:Number(item[metric])||0;}
+function normalizedTrackBest(item:FamilyStatsSnapshot):number{return item.trackLength>0?item.currentTrackBestScore/(item.trackLength/1000):item.currentTrackBestScore;}
+function comparisonValue(item:FamilyStatsSnapshot|undefined,summary:AllTracksFamilySummary|undefined,metric:StatsMetric,scope:StatsScope):number{if(metric==='generalizationScore')return summary?.generalizationScore??0;if(scope==='allTracks'){if(metric==='bestProgress')return summary?.averageBestProgress??0;if(metric==='lapCompletionRate')return summary?.averageLapCompletionRate??0;if(metric==='currentEpisodeSurvivalRate')return summary?.averageSurvivalRate??0;}return item?snapshotMetric(item,metric):0;}
+function generalizationPoints(items:FamilyStatsSnapshot[],value:number|undefined){if(value===undefined||!items.length)return[];return[{x:items.at(-1)!.timestamp,y:value}];}
+function matrixValue(value:number|undefined,metric:MatrixMetric):string{if(value===undefined)return'—';if(metric==='bestProgress')return percent(value);if(metric==='normalizedScore')return formatNumber(value);return Math.round(value).toString();}
+function duration(ms:number):string{const seconds=Math.max(0,Math.floor(ms/1000)),minutes=Math.floor(seconds/60);return`${minutes}:${String(seconds%60).padStart(2,'0')}`;}
+function percent(value:number):string{return`${(value*100).toFixed(1)}%`;}
+function formatNumber(value:number):string{return Math.round(value).toLocaleString('en-US');}
+function card([label,value,description]:DescribedValue):string{return`<span><small>${label}${helpIcon(description)}</small><b>${value}</b></span>`;}
+function row(label:string,value:string):string{return`<div><b>${escapeHtml(label)}</b><span>${escapeHtml(value)}</span></div>`;}
+function sectionTitle(label:string,description:string):string{return`<h3>${label}${helpIcon(description)}</h3>`;}
+function helpIcon(description:string):string{return`<span class="stats-help" tabindex="0" role="img" aria-label="Help: ${escapeAttribute(description)}" data-tooltip="${escapeAttribute(description)}">?</span>`;}
+function escapeAttribute(value:string):string{return escapeHtml(value).replaceAll('"','&quot;');}
+function escapeHtml(value:string):string{return value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');}
+function empty(message='Not enough data yet'):string{return`<div class="stats-empty">${escapeHtml(message)}</div>`;}
+function visualizationLabel(mode:string):string{return({showBestOnly:'Best only',showTop10:'Top 10',showTop25:'Top 25',showActiveOnly:'Active only',hideAI:'AI hidden',showSelectedFamilyOnly:'Selected family'}as Record<string,string>)[mode]??mode;}

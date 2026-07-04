@@ -1,4 +1,5 @@
 import { DEFAULT_REWARD_CONFIG } from '../common/AIReward';
+import { DEFAULT_AGENT_ELIMINATION_CONFIG } from '../common/AgentElimination';
 import type { DecisionTreeConfig } from './DecisionTreeTypes';
 
 export const DEFAULT_DECISION_TREE_CONFIG: DecisionTreeConfig = {
@@ -20,4 +21,5 @@ export const DEFAULT_DECISION_TREE_CONFIG: DecisionTreeConfig = {
   maxStepsPerGeneration: 7_500,
   stuckStepLimit: 220,
   reward: DEFAULT_REWARD_CONFIG,
+  elimination:DEFAULT_AGENT_ELIMINATION_CONFIG,
 };

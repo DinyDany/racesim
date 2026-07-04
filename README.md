@@ -28,6 +28,12 @@ Az autó nem tud hátrafelé menni: a fék nulláig lassít, de álló helyzetb�
 
 Az autóvezérlés a `DriverController` interfészen keresztül működik. A `HumanDriverController` és az AI-controllerek ugyanazt a `DriverInput` típust adják át a közös fizikának, ezért az autó és a játékhurok nincs közvetlenül a billentyűzethez kötve.
 
+## Közös AI-elimináció
+
+Mind a hat AI-család ugyanazt a `src/ai/common/AgentElimination.ts` modult használja a tartósan túl lassú ágensek felismerésére. Az ellenőrzés alapértelmezetten csak 10 tickenként fut, és ágensenként hat számot tárol; nincs sebesség-history tömb. A `tooSlow` lezárás csak a grace period után, tartósan alacsony normalizált sebesség, elégtelen wrapped progress és elégtelen tényleges elmozdulás mellett történhet meg.
+
+A Q-learning, DQN és NEAT türelmesebb, 220 lépéses indulási grace periodot és 500-as lassú limitet használ; a Neural, Decision Tree és Genetic család közös alapértéke 180/420. A küszöbök, ritkítás, mozgási távolság és a rendszer teljes ki-/bekapcsolása a `DEFAULT_AGENT_ELIMINATION_CONFIG` objektumban állítható, családonként pedig az `elimination` configgal felülírható. A `tooSlow` külön done reason, külön Selected Family számláló, Statistics survival érték és JSON/CSV exportmező.
+
 ## Q-learning
 
 A Selected Family panelen, a Q-learning család kiválasztása után indítható, megállítható és nullázható a tanulás, illetve kézzel új epizód indítható. Az ágensek saját állapotot és akciót tartanak fenn, de egy közös, `Map`-alapú Q-táblát frissítenek.
@@ -134,3 +140,13 @@ Az alsó action bar kizárólag globális műveleteket tartalmaz: innen resetelh
 A Statistics panel családonként és összesítve mutatja a tanulási görbéket, score-okat, haladást, köröket, túlélést és futási teljesítményt. Az adatok JSON- vagy CSV-fájlba exportálhatók. A pályán opcionálisan megjeleníthető a legutóbbi 1200 crashpont, de a `SHOW ON TRACK` alapértéke kikapcsolt. A lista törölhető anélkül, hogy a már törölt események a következő mintavételnél visszajelennének. A grafikonok csak új statisztikai snapshotnál és látható, nyitott panel esetén rajzolódnak újra. A `?` ikonok az egyes mutatók angol nyelvű magyarázatát jelenítik meg.
 
 A crashpont- és track-debug beállításokat verziózott `racelab.ui-settings` localStorage rekord tárolja. A 2-es verziónál régebbi beállítások migrációja minden overlayt és a crashpont-megjelenítést biztonságosan kikapcsolja.
+
+### Többpályás statisztika
+
+Minden pályagenerálás új `trackRunId` mérési futást indít akkor is, ha a seed változatlan. A statisztikai session saját `sessionId` értéket kap; a Clear Statistics új sessiont és új aktuális track-runt kezd. A snapshot külön tárolja a pillanatnyi, aktuális track-run, session- és globális rekordot, továbbá a pályahossz ezredrészével osztott normalizált score-okat.
+
+A Statistics panel Scope választója két egyértelmű nézetet kínál: Current track és All tracks. A Track-by-track matrix családonként hasonlítja össze a rank, normalizált score, best progress vagy completed laps értékeket; nem készül külön Track Run lista. Legalább két pályánál megjelenik a consistency és az `averageNormalizedScore × consistencyScore` képlettel számolt generalization score. Az aggregáció csak új snapshot, scope-, metric-, matrix- vagy családszűrő-váltáskor számolódik újra.
+
+A fő Metric választóban nincs too-slow rate vagy tooSlowCount; a nyers tooSlowCount továbbra is látható a Survival / crashes részben, és része a JSON/CSV exportnak. Az export ezen felül tartalmazza a session- és track-run azonosítókat, pályametaadatokat, elkülönített rekordokat, normalizált score-okat, completion rate-eket és eltelt időket.
+
+A normalizált score nem külön fő Metric opció; továbbra is a többpályás összesítés, generalizáció és mátrix háttérmutatója. A Learning Curves grafikon egérgörgővel zoomolható, bal gombos húzással panorámázható, dupla kattintással vagy a `RESET ZOOM` gombbal állítható vissza.

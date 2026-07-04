@@ -6,6 +6,7 @@ import { calculateReward, type AIRewardConfig } from '../common/AIReward';
 import { readAISensors } from '../common/AISensors';
 import { createAIObservation } from '../common/AIState';
 import type { QTable } from './QTable';
+import { createSlowEliminationState, resetSlowEliminationState, updateSlowElimination, type AgentDoneReason, type AgentEliminationConfig } from '../common/AgentElimination';
 
 export const Q_ACTION_COUNT = 9;
 
@@ -15,6 +16,7 @@ export type QLearningAgentConfig = {
   maxStepsPerEpisode: number;
   decisionInterval: number;
   stuckStepLimit: number;
+  elimination: AgentEliminationConfig;
   reward: AIRewardConfig;
 };
 
@@ -32,6 +34,8 @@ export class QLearningAgent implements DriverController {
   bestProgress = 0;
   steps = 0;
   stuckSteps = 0;
+  lapCompleted=false;
+  doneReason:AgentDoneReason='none';
 
   private input: DriverInput = IDLE_INPUT;
   private stateKey = '';
@@ -40,6 +44,7 @@ export class QLearningAgent implements DriverController {
   private accumulatedReward = 0;
   private previousProgress = 0;
   private lapProgress = 0;
+  private readonly slowState=createSlowEliminationState(0,0,0);
 
   constructor(
     readonly id: number,
@@ -63,6 +68,7 @@ export class QLearningAgent implements DriverController {
     this.accumulatedReward = 0;
     this.previousProgress = this.car.state.progress;
     this.lapProgress = 0;
+    this.lapCompleted=false;this.doneReason='none';resetSlowEliminationState(this.slowState,this.car.state.progress,this.car.state.position.x,this.car.state.position.y);
 
     const observation = this.observe(track);
     this.stateKey = observation.key;
@@ -102,8 +108,10 @@ export class QLearningAgent implements DriverController {
       this.car.state.progress,
       this.lapProgress,
     );
+    this.lapCompleted=completedLap;
     const reachedStepLimit = this.steps >= config.maxStepsPerEpisode;
-    const terminal = offTrack || stuck || completedLap || reachedStepLimit;
+    const tooSlow=!offTrack&&!completedLap&&!reachedStepLimit&&!stuck&&updateSlowElimination({state:this.slowState,config:config.elimination,stepCount:this.steps,progress:this.car.state.progress,x:this.car.state.position.x,y:this.car.state.position.y,normalizedSpeed:this.car.state.speed/520})==='tooSlow';
+    const terminal = offTrack || stuck || completedLap || reachedStepLimit || tooSlow;
     const wrongDirection = progressDelta < -0.00002;
     const reward = calculateReward(
       {
@@ -136,8 +144,7 @@ export class QLearningAgent implements DriverController {
       this.decisionSteps = 0;
 
       if (terminal) {
-        this.active = false;
-        this.input = IDLE_INPUT;
+        this.deactivate(offTrack?'offTrack':completedLap?'lapComplete':reachedStepLimit?'maxSteps':stuck?'stuck':'tooSlow');
         return;
       }
 
@@ -146,6 +153,8 @@ export class QLearningAgent implements DriverController {
       this.input = actionToDriverInput(this.action);
     }
   }
+
+  deactivate(reason:Exclude<AgentDoneReason,'none'>):void{if(!this.active)return;this.active=false;this.doneReason=reason;this.input=IDLE_INPUT;}
 
   private observe(track: Track) {
     const sensors = readAISensors(this.car.state, track, this.car.lastTrackSample);

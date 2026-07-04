@@ -1,4 +1,5 @@
 import { DEFAULT_REWARD_CONFIG } from '../common/AIReward';
+import { PATIENT_AGENT_ELIMINATION_CONFIG } from '../common/AgentElimination';
 import type { DQNConfig } from './DQNTypes';
 
 export const DEFAULT_DQN_CONFIG: DQNConfig = {
@@ -20,4 +21,5 @@ export const DEFAULT_DQN_CONFIG: DQNConfig = {
   layerSizes: [8, 32, 32, 9],
   serializeReplayBuffer: false,
   reward: DEFAULT_REWARD_CONFIG,
+  elimination:PATIENT_AGENT_ELIMINATION_CONFIG,
 };

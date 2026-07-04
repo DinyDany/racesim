@@ -1,4 +1,5 @@
 import type { AIRewardConfig } from '../common/AIReward';
+import type { AgentDoneReasonStats, AgentEliminationConfig } from '../common/AgentElimination';
 
 export type DecisionNode = {
   type: 'decision';
@@ -39,6 +40,7 @@ export type DecisionTreeConfig = {
   maxStepsPerGeneration: number;
   stuckStepLimit: number;
   reward: AIRewardConfig;
+  elimination:AgentEliminationConfig;
 };
 
 export type DecisionTreeStats = {
@@ -56,6 +58,7 @@ export type DecisionTreeStats = {
   mutationRate: number;
   crossoverRate: number;
   eliteCount: number;
+  doneReasonStats:AgentDoneReasonStats;
 };
 
 export type SerializedDecisionTreeFamily = {

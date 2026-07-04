@@ -1,4 +1,5 @@
 import { DEFAULT_REWARD_CONFIG } from '../common/AIReward';
+import { DEFAULT_AGENT_ELIMINATION_CONFIG } from '../common/AgentElimination';
 import type { GeneticConfig } from './GeneticTypes';
 
 export const DEFAULT_GENETIC_CONFIG: GeneticConfig = {
@@ -17,4 +18,5 @@ export const DEFAULT_GENETIC_CONFIG: GeneticConfig = {
   brakeThreshold: 0.35,
   steeringThreshold: 0.15,
   reward: DEFAULT_REWARD_CONFIG,
+  elimination:DEFAULT_AGENT_ELIMINATION_CONFIG,
 };

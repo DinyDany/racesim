@@ -7,6 +7,7 @@ import { calculateReward } from '../common/AIReward';
 import { DQNBrain } from './DQNBrain';
 import { DQNReplayBuffer } from './DQNReplayBuffer';
 import type { DQNConfig, DQNState } from './DQNTypes';
+import { createSlowEliminationState, resetSlowEliminationState, updateSlowElimination, type AgentDoneReason } from '../common/AgentElimination';
 
 const ACTION_COUNT = 9;
 const IDLE_INPUT: DriverInput = {
@@ -23,6 +24,7 @@ export class DQNAgent implements DriverController {
   bestProgress = 0;
   steps = 0;
   stuckSteps = 0;
+  lapCompleted=false;doneReason:AgentDoneReason='none';
 
   private input: DriverInput = IDLE_INPUT;
   private state: DQNState = [];
@@ -32,6 +34,7 @@ export class DQNAgent implements DriverController {
   private progressDirection = 0;
   private accumulatedReward = 0;
   private decisionSteps = 0;
+  private readonly slowState=createSlowEliminationState(0,0,0);
 
   constructor(
     readonly id: number,
@@ -56,6 +59,7 @@ export class DQNAgent implements DriverController {
     this.progressDirection = 0;
     this.accumulatedReward = 0;
     this.decisionSteps = 0;
+    this.lapCompleted=false;this.doneReason='none';resetSlowEliminationState(this.slowState,this.car.state.progress,this.car.state.position.x,this.car.state.position.y);
     this.state = this.observe(track);
     this.action = chooseAction(brain, this.state, epsilon);
     this.input = actionToDriverInput(this.action);
@@ -95,8 +99,10 @@ export class DQNAgent implements DriverController {
       this.car.state.progress,
       this.lapProgress,
     );
+    this.lapCompleted=completedLap;
     const reachedStepLimit = this.steps >= config.maxStepsPerEpisode;
-    const done = offTrack || stuck || completedLap || reachedStepLimit;
+    const tooSlow=!offTrack&&!completedLap&&!reachedStepLimit&&!stuck&&updateSlowElimination({state:this.slowState,config:config.elimination,stepCount:this.steps,progress:this.car.state.progress,x:this.car.state.position.x,y:this.car.state.position.y,normalizedSpeed:this.car.state.speed/520})==='tooSlow';
+    const done = offTrack || stuck || completedLap || reachedStepLimit || tooSlow;
     const reward = calculateReward(
       {
         progressDelta,
@@ -124,8 +130,7 @@ export class DQNAgent implements DriverController {
       this.decisionSteps = 0;
 
       if (done) {
-        this.active = false;
-        this.input = IDLE_INPUT;
+        this.deactivate(offTrack?'offTrack':completedLap?'lapComplete':reachedStepLimit?'maxSteps':stuck?'stuck':'tooSlow');
         return;
       }
 
@@ -134,6 +139,8 @@ export class DQNAgent implements DriverController {
       this.input = actionToDriverInput(this.action);
     }
   }
+
+  deactivate(reason:Exclude<AgentDoneReason,'none'>):void{if(!this.active)return;this.active=false;this.doneReason=reason;this.input=IDLE_INPUT;}
 
   private observe(track: Track): DQNState {
     return createNormalizedAIInput(

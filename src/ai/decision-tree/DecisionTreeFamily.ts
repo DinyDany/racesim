@@ -16,10 +16,12 @@ import type {
   SerializedDecisionTreeFamily,
 } from './DecisionTreeTypes';
 import { filterVisibleAgents, type AIVisualizationMode } from '../../ui/AIVisualizationSettings';
-import { createRuntimeTelemetry } from '../common/AIStatsTelemetry';
+import { createRuntimeTelemetry, FamilyTerminationTracker } from '../common/AIStatsTelemetry';
+import { DEFAULT_AGENT_ELIMINATION_CONFIG, countAgentDoneReasons, mergeEliminationConfig, type AgentEliminationConfig } from '../common/AgentElimination';
 
-type ConfigOverrides = Partial<Omit<DecisionTreeConfig, 'reward'>> & {
+type ConfigOverrides = Partial<Omit<DecisionTreeConfig, 'reward'|'elimination'>> & {
   reward?: Partial<AIRewardConfig>;
+  elimination?:Partial<AgentEliminationConfig>;
 };
 
 export class DecisionTreeFamily {
@@ -31,6 +33,7 @@ export class DecisionTreeFamily {
   private bestTree: DecisionTreeBrain | null = null;
   private maxTreeDepth = 0;
   private averageTreeDepth = 0;
+  private readonly terminationTracker=new FamilyTerminationTracker();
 
   constructor(config: ConfigOverrides = {}) {
     this.config = createConfig(config);
@@ -55,18 +58,21 @@ export class DecisionTreeFamily {
     this.bestTree = null;
     this.maxTreeDepth = 0;
     this.averageTreeDepth = 0;
+    this.terminationTracker.resetTrack();
   }
 
   nextGeneration(track: Track): void {
     if (this.generation === 0) {
       this.beginGeneration(track, createRandomDecisionTreePopulation(this.config));
     } else {
-      this.evolveGeneration(track);
+      for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');this.evolveGeneration(track);
     }
   }
 
   handleTrackChange(track: Track): void {
     if (this.generation === 0) return;
+    for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');
+    this.terminationTracker.resetTrack();
     this.captureBest(this.getPopulation());
     this.beginGeneration(track, this.agents.map((agent) => agent.brain.clone()));
   }
@@ -144,13 +150,14 @@ export class DecisionTreeFamily {
       mutationRate: this.config.mutationRate,
       crossoverRate: this.config.crossoverRate,
       eliteCount: this.config.eliteCount,
+      doneReasonStats:countAgentDoneReasons(this.agents),
     };
   }
 
   getFollowTarget(): Vector2 | null {
     return this.getLeader()?.car.state.position ?? null;
   }
-  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit);}
+  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit,this.terminationTracker.totals);}
 
   getBestTreeText(): string {
     let candidate = this.bestTree;
@@ -194,6 +201,7 @@ export class DecisionTreeFamily {
     this.bestEverScore = Number.isFinite(data.bestScore) ? data.bestScore : 0;
     this.generation = Math.max(0, Math.floor(data.generation));
     this.running = false;
+    this.terminationTracker.resetTrack();
     if (trees.length > 0) {
       this.config.agentCount = trees.length;
       this.prepareAgents(track, trees);
@@ -204,6 +212,7 @@ export class DecisionTreeFamily {
   }
 
   private evolveGeneration(track: Track): void {
+    this.terminationTracker.completeEpisode(this.agents,this.config.stuckStepLimit);
     const population = this.getPopulation();
     this.captureBest(population);
     this.beginGeneration(track, createNextDecisionTreeGeneration(population, this.config));
@@ -257,6 +266,7 @@ function createConfig(overrides: ConfigOverrides): DecisionTreeConfig {
   return {
     ...DEFAULT_DECISION_TREE_CONFIG,
     ...overrides,
+    elimination:mergeEliminationConfig(DEFAULT_AGENT_ELIMINATION_CONFIG,overrides.elimination),
     reward: { ...DEFAULT_REWARD_CONFIG, ...overrides.reward },
   };
 }

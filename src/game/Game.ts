@@ -57,7 +57,7 @@ export class Game {
   private aiVisualization: AIVisualizationMode = DEFAULT_AI_VISUALIZATION_MODE;
   private readonly statsCollector = new StatsCollector();
   private showCrashMarkers=this.uiSettings.showCrashPointsOnTrack;
-  private crashPointFamilies=new Set<AIFamilyKind>(['qLearning','neural','dqn','decisionTree','genetic','neat']);
+  private displayedFamilies=new Set<AIFamilyKind>(['qLearning','neural','dqn','decisionTree','genetic','neat']);
   private lastNEATStateRevision = -1;
 
   constructor(
@@ -69,6 +69,7 @@ export class Game {
     this.context = context;
     this.applyTrackDebugSettings();
     this.rememberTrack(this.track);
+    this.startStatsTrackRun();
     this.camera.reset(this.car.state.position);
     this.hud = new Hud(hudRoot, {
       onResetCar: () => this.resetCar(),
@@ -97,12 +98,12 @@ export class Game {
       onFamilyAction: (kind, action) => this.controlFamily(kind,action),
       onAllFamilies: (action) => this.controlAllFamilies(action),
       onAIVisualization: (mode, selected) => { this.aiVisualization=mode; this.selectedFamily=selected; },
-      onExportStats: (format) => { const data=this.statsCollector.exportData(this.track.seed,this.track.template);if(format==='json')StatsExport.json(data);else StatsExport.csv(data); },
+      onExportStats: (format) => { const data=this.statsCollector.exportData();if(format==='json')StatsExport.json(data);else StatsExport.csv(data); },
       onClearStats: () => this.statsCollector.clear(),
       onClearCrashPoints: () => this.statsCollector.clearCrashEvents(),
       initialCrashPointVisibility: this.uiSettings.showCrashPointsOnTrack,
       onCrashPointVisibility: (visible) => { this.showCrashMarkers=visible;this.uiSettings.showCrashPointsOnTrack=visible;UISettingsStorage.save(this.uiSettings); },
-      onCrashPointFamiliesChange: (families) => { this.crashPointFamilies=new Set(families); },
+      onDisplayedFamiliesChange: (families) => { this.displayedFamilies=new Set(families); },
     });
 
     window.addEventListener('resize', this.resize);
@@ -147,7 +148,14 @@ export class Game {
     this.updateHud();
     const renderStarted=performance.now();
     this.draw();
-    const renderTime=performance.now()-renderStarted;const familyStats=[this.qLearning.getStats(),this.neuralNetwork.getStats(),this.dqn.getStats(),this.decisionTree.getStats(),this.genetic.getStats(),this.neat.getStats()];const activeAgents=familyStats.reduce((sum,item)=>sum+item.activeAgents,0);const selectedActive=familyStats[['qLearning','neural','dqn','decisionTree','genetic','neat'].indexOf(this.selectedFamily)]?.activeAgents??0;const perFamilyLimit=this.aiVisualization==='showBestOnly'?1:this.aiVisualization==='showTop10'?10:this.aiVisualization==='showTop25'?25:Number.POSITIVE_INFINITY;const renderedAgents=this.aiVisualization==='hideAI'?0:this.aiVisualization==='showSelectedFamilyOnly'?selectedActive:familyStats.reduce((sum,item)=>sum+Math.min(item.activeAgents,perFamilyLimit),0);const memory=(performance as Performance&{memory?:{usedJSHeapSize:number}}).memory;
+    const renderTime=performance.now()-renderStarted;
+    const familyKinds:AIFamilyKind[]=['qLearning','neural','dqn','decisionTree','genetic','neat'];
+    const familyStats=[this.qLearning.getStats(),this.neuralNetwork.getStats(),this.dqn.getStats(),this.decisionTree.getStats(),this.genetic.getStats(),this.neat.getStats()];
+    const activeAgents=familyStats.reduce((sum,item)=>sum+item.activeAgents,0);
+    const selectedIndex=familyKinds.indexOf(this.selectedFamily),selectedActive=this.displayedFamilies.has(this.selectedFamily)?familyStats[selectedIndex]?.activeAgents??0:0;
+    const perFamilyLimit=this.aiVisualization==='showBestOnly'?1:this.aiVisualization==='showTop10'?10:this.aiVisualization==='showTop25'?25:Number.POSITIVE_INFINITY;
+    const renderedAgents=this.aiVisualization==='hideAI'?0:this.aiVisualization==='showSelectedFamilyOnly'?selectedActive:familyStats.reduce((sum,item,index)=>sum+(this.displayedFamilies.has(familyKinds[index])?Math.min(item.activeAgents,perFamilyLimit):0),0);
+    const memory=(performance as Performance&{memory?:{usedJSHeapSize:number}}).memory;
     this.statsCollector.recordPerformance({timestamp:Date.now(),fps:frameTime>0?1/frameTime:0,frameTime:frameTime*1000,updateTime,aiUpdateTime,renderTime,activeAgents,renderedAgents,renderedMode:this.aiVisualization,memoryMb:memory?memory.usedJSHeapSize/1048576:undefined});
     requestAnimationFrame(this.frame);
   };
@@ -175,6 +183,7 @@ export class Game {
     let selected:Track|undefined,selectedScore=Infinity;const attempts=seed===undefined&&this.trackSettings.avoidSimilar?(veryDifferent?32:12):1;const threshold=veryDifferent?.58:DEFAULT_FORMULA_TRACK_CONFIG.maxSimilarityScore;
     for(let attempt=0;attempt<attempts;attempt+=1){const candidate=new Track(seed,this.trackSettings);const signature=this.trackDiversity.createSignature(candidate.centerLine,candidate.segmentTypes,candidate.template);const score=this.trackDiversity.similarity(signature);if(score<selectedScore){selected=candidate;selectedScore=score;}if(score<=threshold)break;}
     this.track=selected??new Track(seed,this.trackSettings);this.applyTrackDebugSettings();this.track.setSimilarityScore(Number.isFinite(selectedScore)?selectedScore:0);this.rememberTrack(this.track);
+    this.startStatsTrackRun();
     this.resetCar();
     this.qLearning.handleTrackChange(this.track);
     this.neuralNetwork.handleTrackChange(this.track);
@@ -185,6 +194,8 @@ export class Game {
   }
 
   private rememberTrack(track:Track):void{const signature=this.trackDiversity.createSignature(track.centerLine,track.segmentTypes,track.template);track.setSimilarityScore(this.trackDiversity.similarity(signature));this.trackDiversity.remember(signature);}
+
+  private startStatsTrackRun():void{this.statsCollector.startTrackRun({trackSeed:this.track.seed,trackArchetype:this.track.metadata.templateName,trackLength:this.track.length,trackDifficulty:this.track.difficulty,trackLengthCategory:this.track.metadata.lengthCategory});}
 
   private applyTrackDebugSettings():void{for(const key of Object.keys(this.uiSettings.trackDebug) as Array<keyof typeof this.track.debug>)this.track.debug[key]=this.uiSettings.trackDebug[key];}
 
@@ -199,12 +210,12 @@ export class Game {
     this.drawGroundDetails();
     this.track.draw(this.context);
     if(this.showCrashMarkers)this.drawCrashMarkers();
-    this.qLearning.draw(this.context,this.aiVisualization,this.selectedFamily==='qLearning');
-    this.neuralNetwork.draw(this.context,this.aiVisualization,this.selectedFamily==='neural');
-    this.dqn.draw(this.context,this.aiVisualization,this.selectedFamily==='dqn');
-    this.decisionTree.draw(this.context,this.aiVisualization,this.selectedFamily==='decisionTree');
-    this.genetic.draw(this.context,this.aiVisualization,this.selectedFamily==='genetic');
-    this.neat.draw(this.context,this.aiVisualization,this.selectedFamily==='neat');
+    if(this.displayedFamilies.has('qLearning'))this.qLearning.draw(this.context,this.aiVisualization,this.selectedFamily==='qLearning');
+    if(this.displayedFamilies.has('neural'))this.neuralNetwork.draw(this.context,this.aiVisualization,this.selectedFamily==='neural');
+    if(this.displayedFamilies.has('dqn'))this.dqn.draw(this.context,this.aiVisualization,this.selectedFamily==='dqn');
+    if(this.displayedFamilies.has('decisionTree'))this.decisionTree.draw(this.context,this.aiVisualization,this.selectedFamily==='decisionTree');
+    if(this.displayedFamilies.has('genetic'))this.genetic.draw(this.context,this.aiVisualization,this.selectedFamily==='genetic');
+    if(this.displayedFamilies.has('neat'))this.neat.draw(this.context,this.aiVisualization,this.selectedFamily==='neat');
     this.car.draw(this.context);
     this.context.restore();
 
@@ -263,7 +274,7 @@ export class Game {
 
   private drawCrashMarkers():void{
     const size=7/this.camera.zoom;this.context.save();this.context.lineWidth=2/this.camera.zoom;this.context.globalAlpha=.82;
-    for(const event of this.statsCollector.getCrashEvents()){if(event.trackSeed!==this.track.seed||!this.crashPointFamilies.has(event.familyKind))continue;this.context.strokeStyle=FAMILY_COLORS[event.familyKind];this.context.beginPath();this.context.moveTo(event.x-size,event.y-size);this.context.lineTo(event.x+size,event.y+size);this.context.moveTo(event.x+size,event.y-size);this.context.lineTo(event.x-size,event.y+size);this.context.stroke();}
+    const trackRunId=this.statsCollector.getCurrentTrackRunId();for(const event of this.statsCollector.getCrashEvents()){if(event.trackRunId!==trackRunId||!this.displayedFamilies.has(event.familyKind))continue;this.context.strokeStyle=FAMILY_COLORS[event.familyKind];this.context.beginPath();this.context.moveTo(event.x-size,event.y-size);this.context.lineTo(event.x+size,event.y+size);this.context.moveTo(event.x+size,event.y-size);this.context.lineTo(event.x-size,event.y+size);this.context.stroke();}
     this.context.restore();
   }
 
@@ -271,7 +282,7 @@ export class Game {
     const q=this.qLearning.getStats(),neural=this.neuralNetwork.getStats(),dqn=this.dqn.getStats(),tree=this.decisionTree.getStats(),genetic=this.genetic.getStats(),neat=this.neat.getStats();
     const families=createFamilySummaries(q,neural,dqn,tree,genetic,neat);
     const neatStateChanged=neat.stateRevision!==this.lastNEATStateRevision;this.lastNEATStateRevision=neat.stateRevision;
-    this.statsCollector.collect(performance.now(),families,{qLearning:this.qLearning.getRuntimeTelemetry(),neural:this.neuralNetwork.getRuntimeTelemetry(),dqn:this.dqn.getRuntimeTelemetry(),decisionTree:this.decisionTree.getRuntimeTelemetry(),genetic:this.genetic.getRuntimeTelemetry(),neat:this.neat.getRuntimeTelemetry()},this.track.seed,this.track.template,neatStateChanged);
+    this.statsCollector.collect(performance.now(),families,{qLearning:this.qLearning.getRuntimeTelemetry(),neural:this.neuralNetwork.getRuntimeTelemetry(),dqn:this.dqn.getRuntimeTelemetry(),decisionTree:this.decisionTree.getRuntimeTelemetry(),genetic:this.genetic.getRuntimeTelemetry(),neat:this.neat.getRuntimeTelemetry()},neatStateChanged);
     this.hud.update(
       this.car.state,
       q,
@@ -325,6 +336,8 @@ export class Game {
         lastSavedAt: data.savedAt,
         message: 'Training loaded – ready to start',
         isError: false,
+        containsQLearning: Boolean(data.qLearning),
+        containsNeuralNetwork: Boolean(data.neuralNetwork),
         containsDQN: Boolean(data.dqn),
         containsDecisionTree: Boolean(data.decisionTree),
         containsGenetic: Boolean(data.genetic),
@@ -357,6 +370,8 @@ export class Game {
         lastSavedAt: data.savedAt,
         message: 'JSON imported – ready to start',
         isError: false,
+        containsQLearning: Boolean(data.qLearning),
+        containsNeuralNetwork: Boolean(data.neuralNetwork),
         containsDQN: Boolean(data.dqn),
         containsDecisionTree: Boolean(data.decisionTree),
         containsGenetic: Boolean(data.genetic),

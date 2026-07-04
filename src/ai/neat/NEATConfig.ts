@@ -1,5 +1,6 @@
 import { DEFAULT_REWARD_CONFIG } from '../common/AIReward';
 import type { NEATConfig } from './NEATTypes';
+import { PATIENT_AGENT_ELIMINATION_CONFIG } from '../common/AgentElimination';
 
 export const DEFAULT_NEAT_CONFIG:NEATConfig={
   agentCount:100,eliteCount:6,randomNewCount:6,
@@ -10,5 +11,6 @@ export const DEFAULT_NEAT_CONFIG:NEATConfig={
   maxStepsPerGeneration:6000,maxStepsPerAgent:6000,stuckStepLimit:500,decisionInterval:6,
   minProgressImprovement:.0005,minMovementDistance:8,lowSpeedThreshold:.25,trackLengthStepMultiplier:.75,
   debugGenerationEndLog:false,
+  elimination:PATIENT_AGENT_ELIMINATION_CONFIG,
   throttleThreshold:.3,brakeThreshold:.3,steeringThreshold:.25,reward:DEFAULT_REWARD_CONFIG,
 };

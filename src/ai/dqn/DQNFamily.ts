@@ -9,10 +9,12 @@ import { DQNReplayBuffer } from './DQNReplayBuffer';
 import { DQNTrainer } from './DQNTrainer';
 import type { DQNConfig, DQNStats, SerializedDQNFamily } from './DQNTypes';
 import { filterVisibleAgents, type AIVisualizationMode } from '../../ui/AIVisualizationSettings';
-import { createRuntimeTelemetry } from '../common/AIStatsTelemetry';
+import { createRuntimeTelemetry, FamilyTerminationTracker } from '../common/AIStatsTelemetry';
+import { PATIENT_AGENT_ELIMINATION_CONFIG, countAgentDoneReasons, mergeEliminationConfig, type AgentEliminationConfig } from '../common/AgentElimination';
 
-type DQNConfigOverrides = Partial<Omit<DQNConfig, 'reward'>> & {
+type DQNConfigOverrides = Partial<Omit<DQNConfig, 'reward'|'elimination'>> & {
   reward?: Partial<AIRewardConfig>;
+  elimination?:Partial<AgentEliminationConfig>;
 };
 
 export class DQNFamily {
@@ -27,6 +29,7 @@ export class DQNFamily {
   private epsilon: number;
   private bestEverScore = Number.NEGATIVE_INFINITY;
   private trainingTicks = 0;
+  private readonly terminationTracker=new FamilyTerminationTracker();
 
   constructor(config: DQNConfigOverrides = {}) {
     this.config = createConfig(config);
@@ -34,6 +37,7 @@ export class DQNFamily {
     this.targetBrain = this.onlineBrain.clone();
     this.replayBuffer = new DQNReplayBuffer(this.config.replayBufferSize);
     this.trainer = new DQNTrainer(this.onlineBrain, this.targetBrain, this.replayBuffer);
+    this.terminationTracker.resetTrack();
     this.epsilon = this.config.epsilon;
   }
 
@@ -59,6 +63,7 @@ export class DQNFamily {
     this.targetBrain = this.onlineBrain.clone();
     this.replayBuffer = new DQNReplayBuffer(this.config.replayBufferSize);
     this.trainer = new DQNTrainer(this.onlineBrain, this.targetBrain, this.replayBuffer);
+    this.terminationTracker.resetTrack();
   }
 
   clearReplayBuffer(): void {
@@ -66,13 +71,15 @@ export class DQNFamily {
   }
 
   nextEpisode(track: Track): void {
-    if (this.episode > 0) this.finishEpisode();
+    if (this.episode > 0) {for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');this.finishEpisode();}
     this.beginEpisode(track);
   }
 
   handleTrackChange(track: Track): void {
     if (this.episode === 0) return;
+    for(const agent of this.agents)if(agent.active)agent.deactivate('manualNextGeneration');
     this.finishEpisode();
+    this.terminationTracker.resetTrack();
     this.beginEpisode(track);
   }
 
@@ -155,13 +162,14 @@ export class DQNFamily {
       lastTargetUpdate: this.trainer.lastTargetUpdate,
       learningRate: this.config.learningRate,
       batchSize: this.config.batchSize,
+      doneReasonStats:countAgentDoneReasons(this.agents),
     };
   }
 
   getFollowTarget(): Vector2 | null {
     return this.getLeader()?.car.state.position ?? null;
   }
-  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit);}
+  getRuntimeTelemetry(){return createRuntimeTelemetry(this.agents,this.config.stuckStepLimit,this.terminationTracker.totals);}
 
   serialize(): SerializedDQNFamily {
     const currentBest = this.agents.reduce(
@@ -212,6 +220,7 @@ export class DQNFamily {
     this.bestEverScore = Number.isFinite(data.bestScore) ? data.bestScore : 0;
     this.running = false;
     this.trainingTicks = 0;
+    this.terminationTracker.resetTrack();
     if (this.episode > 0) this.prepareAgents(track);
     else this.agents = [];
   }
@@ -232,6 +241,7 @@ export class DQNFamily {
   }
 
   private finishEpisode(): void {
+    this.terminationTracker.completeEpisode(this.agents,this.config.stuckStepLimit);
     for (const agent of this.agents) {
       this.bestEverScore = Math.max(this.bestEverScore, agent.score);
     }
@@ -251,6 +261,7 @@ function createConfig(overrides: DQNConfigOverrides): DQNConfig {
   return {
     ...DEFAULT_DQN_CONFIG,
     ...overrides,
+    elimination:mergeEliminationConfig(PATIENT_AGENT_ELIMINATION_CONFIG,overrides.elimination),
     layerSizes: [...(overrides.layerSizes ?? DEFAULT_DQN_CONFIG.layerSizes)],
     reward: {
       ...DEFAULT_REWARD_CONFIG,

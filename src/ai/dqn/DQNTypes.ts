@@ -1,4 +1,5 @@
 import type { AIRewardConfig } from '../common/AIReward';
+import type { AgentDoneReasonStats, AgentEliminationConfig } from '../common/AgentElimination';
 
 export type DQNState = number[];
 
@@ -46,6 +47,7 @@ export type DQNConfig = {
   layerSizes: number[];
   serializeReplayBuffer: boolean;
   reward: AIRewardConfig;
+  elimination:AgentEliminationConfig;
 };
 
 export type DQNStats = {
@@ -62,6 +64,7 @@ export type DQNStats = {
   lastTargetUpdate: number;
   learningRate: number;
   batchSize: number;
+  doneReasonStats:AgentDoneReasonStats;
 };
 
 export type SerializedDQNFamily = {

@@ -1,4 +1,5 @@
 import type { AIRewardConfig } from '../common/AIReward';
+import type { AgentEliminationConfig, AgentDoneReasonStats } from '../common/AgentElimination';
 
 export type NeuralInput = number[];
 
@@ -27,6 +28,7 @@ export type NeuralNetworkConfig = {
   decisionInterval: number;
   layerSizes: number[];
   reward: AIRewardConfig;
+  elimination: AgentEliminationConfig;
 };
 
 export type SerializedNeuralFamily = {
@@ -52,4 +54,5 @@ export type NeuralNetworkStats = {
   eliteCount: number;
   crossoverRate: number;
   networkShape: string;
+  doneReasonStats: AgentDoneReasonStats;
 };

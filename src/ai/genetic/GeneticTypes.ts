@@ -1,4 +1,5 @@
 import type { AIRewardConfig } from '../common/AIReward';
+import type { AgentDoneReasonStats, AgentEliminationConfig } from '../common/AgentElimination';
 
 export type SerializedGeneticGenome = { genes: number[] };
 
@@ -18,6 +19,7 @@ export type GeneticConfig = {
   brakeThreshold: number;
   steeringThreshold: number;
   reward: AIRewardConfig;
+  elimination:AgentEliminationConfig;
 };
 
 export type GeneticStats = {
@@ -34,6 +36,7 @@ export type GeneticStats = {
   crossoverRate: number;
   tournamentSize: number;
   geneCount: number;
+  doneReasonStats:AgentDoneReasonStats;
 };
 
 export type SerializedGeneticFamily = {
